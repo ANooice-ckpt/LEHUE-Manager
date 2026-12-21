@@ -23,6 +23,10 @@ def _later_sources(conn, pid, final_day):
     ).fetchone():
         sources.append("问卷")
     if conn.execute(
+        "SELECT 1 FROM activity_diaries WHERE participant_id=? AND date_local>? LIMIT 1", (pid, day),
+    ).fetchone():
+        sources.append("活动日记")
+    if conn.execute(
         """SELECT 1 FROM lighting_files WHERE participant_id=? AND date_local>?
            AND is_test=0 AND upload_status<>'abandoned' LIMIT 1""", (pid, day),
     ).fetchone():

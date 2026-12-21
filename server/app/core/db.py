@@ -127,6 +127,26 @@ CREATE TABLE IF NOT EXISTS questionnaire_responses (
 CREATE INDEX IF NOT EXISTS idx_questionnaire_participant_date
 ON questionnaire_responses(participant_id, date_local);
 
+CREATE TABLE IF NOT EXISTS activity_diaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    participant_id TEXT NOT NULL REFERENCES study_subjects(participant_id) ON DELETE CASCADE,
+    date_local TEXT NOT NULL,
+    study_day INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('evening','morning')),
+    is_workday INTEGER NOT NULL CHECK(is_workday IN (0,1)),
+    template_date TEXT NOT NULL DEFAULT '',
+    segments_json TEXT NOT NULL,
+    short_outings_json TEXT NOT NULL,
+    outings_status TEXT NOT NULL CHECK(outings_status IN ('none','added','unknown','unreported')),
+    client_started_at_utc TEXT NOT NULL,
+    client_submitted_at_utc TEXT NOT NULL,
+    submitted_at_utc TEXT NOT NULL,
+    calendar_date_local TEXT NOT NULL,
+    study_timezone TEXT NOT NULL,
+    UNIQUE(participant_id, date_local)
+);
+
 CREATE TABLE IF NOT EXISTS lighting_files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     upload_uid TEXT NOT NULL UNIQUE,

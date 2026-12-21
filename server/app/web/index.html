@@ -89,10 +89,31 @@
       </div>
       <div class="card"><h2>State Bundle</h2><div class="callout"><strong>下载当前状态 / 停机恢复</strong><span class="muted">包含两份数据库、GPS raw 与 credential 元数据；Lighting 只保存私有 OSS 对象引用，不复制大文件。恢复不会改写服务器 .env、域名、RAM Role 或 OSS endpoint，并会先保存 rollback。</span></div><div class="form-actions"><button class="btn primary" id="backupBtn">下载当前状态</button><span class="muted">恢复仅在服务器停机后执行：<code>bash scripts/server_snapshot.sh &lt;test|prod&gt; restore filename.zip</code>。失败时 API 保持停止，保留 rollback。</span></div></div>
     </div>
+    <div class="card">
+      <div class="section-head">
+        <div><h2>活动日记研究导出</h2>
+          <div class="muted">包含运行中和已完成被试在实验期内提交的原始时段（JSONL）和逐小时分钟数（CSV）。不含姓名、联系方式和退出记录。</div>
+        </div>
+        <a class="btn" href="/api/v1/web/activity-diaries/export" download>下载日记 ZIP</a>
+      </div>
+      <div class="muted">请按文本读入 participant_id 以保留前导零。date_local 为暴露日，clock_date 为实际日历日。户外分钟数为 walk + outdoor，short_outdoor 已计入 outdoor。unreported 表示未填时长，no_outdoor_day 为 1 表示当天确认无户外活动。</div>
+    </div>
     <div class="card"><h2>当前账号</h2><div class="table-wrap"><table><thead><tr><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="userRows"></tbody></table></div></div>
   </section>
 </main>
 </div>
+
+<dialog id="activityDiaryDialog" aria-labelledby="activityDiaryTitle">
+  <div class="dialog-body">
+    <div class="section-head">
+      <h2 id="activityDiaryTitle">活动日记</h2>
+      <button class="btn small" data-close="activityDiaryDialog">关闭</button>
+    </div>
+    <div class="muted">日记自愿填写，不影响采集完整日和补贴。只显示已提交的实验期内记录。</div>
+    <label id="activityDiarySelector" class="hidden">暴露日 <select id="activityDiaryDate"></select></label>
+    <div id="activityDiaryBody" aria-live="polite"></div>
+  </div>
+</dialog>
 
 <dialog id="promoteDialog"><div class="dialog-body"><h2>赋 ID 并预约</h2><div class="dialog-grid"><label>正式三位数 ID<input id="pId" placeholder="006"></label><label>批次<input id="pBatch"></label><label>计划开始<input id="pStart" type="date"></label><label>计划结束<input id="pEnd" type="date"></label><label>设备包（可空）<input id="pPack"></label><label>负责 RA<input id="pRa"></label></div><div class="form-actions"><button class="btn" data-close="promoteDialog">取消</button><button class="btn primary" id="promoteSubmit">创建预约</button></div></div></dialog>
 <dialog id="startDialog"><div class="dialog-body"><h2>启动运行</h2><div id="startDeviceFacts" class="callout"></div>

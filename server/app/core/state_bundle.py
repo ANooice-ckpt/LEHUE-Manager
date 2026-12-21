@@ -85,6 +85,9 @@ def _counts(main_database: Path, identity_database: Path) -> dict[str, int]:
             "questionnaire_responses", "lighting_files", "raw_events",
         ):
             result[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        # A pre-upgrade snapshot can still have the previous schema.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity_diaries'").fetchone():
+            result["activity_diaries"] = conn.execute("SELECT COUNT(*) FROM activity_diaries").fetchone()[0]
     with closing(sqlite3.connect(identity_database)) as conn:
         for table in ("admin_users", "candidates", "contact_logs", "s0_imports"):
             result[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

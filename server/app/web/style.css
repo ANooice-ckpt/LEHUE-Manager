@@ -48,6 +48,12 @@ dialog::backdrop{background:rgba(20,22,19,.32);backdrop-filter:blur(2px)}
 .dialog-body h2{font-size:18px}.dialog-grid label{font-size:12px}
 .owntracks-guide{padding:10px 11px}
 #onboardingDialog{width:min(720px,92vw)}
+#activityDiaryDialog{width:min(720px,94vw)}
+#activityDiarySelector{display:block;margin:14px 0}
+#activityDiaryBody{margin-top:12px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+#activityDiaryBody table{min-width:0;font-variant-numeric:tabular-nums}
+#activityDiaryBody td:last-child{white-space:normal}
+#activityDiaryBody summary{cursor:pointer;font-weight:600;padding:6px 0}
 #onboardingDialog .onboarding-facts{margin-bottom:10px}
 #onboardingDialog textarea{min-height:160px!important;font-size:11px;line-height:1.45}
 .incident-row{padding:8px 2px}

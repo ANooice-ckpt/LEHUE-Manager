@@ -75,6 +75,21 @@ async def questionnaire_submit(portal_token: str, form_key: str, request: Reques
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/api/v1/portal/{portal_token}/activity-diary")
+async def activity_diary_submit(portal_token: str, request: Request):
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("活动日记格式无效")
+        return await run_in_threadpool(service.submit_activity_diary, portal_token, data)
+    except (JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="活动日记格式无效")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Invalid or expired participant link")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/api/v1/portal/{portal_token}/lighting")
 async def lighting_submit(portal_token: str, date_local: str, filename: str, request: Request):
     path = None

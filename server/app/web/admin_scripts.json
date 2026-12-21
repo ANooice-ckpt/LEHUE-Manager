@@ -2,6 +2,7 @@
   "app.js",
   "admin_candidates.js",
   "admin_subjects.js",
+  "admin_diaries.js",
   "admin_devices.js",
   "admin_gps.js",
   "admin_qc.js",

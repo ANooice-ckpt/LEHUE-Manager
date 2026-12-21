@@ -22,7 +22,7 @@ from app.core.web_security import (
     require_pi,
     require_pi_write,
 )
-from . import service
+from . import activity, service
 from .backup import create_system_backup
 from app.core.owntracks import config_bytes, config_filename
 
@@ -261,6 +261,21 @@ def subject_gps_track(participant_id: str, hours: int = 12, operator=Depends(req
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/api/v1/web/subjects/{participant_id}/activity-diaries")
+def subject_activity_diaries(participant_id: str, operator=Depends(require_operator)):
+    return activity.subject_diaries(participant_id)
+
+
+@router.get("/api/v1/web/activity-diaries/export")
+def export_activity_diaries(operator=Depends(require_pi)):
+    archive, days = activity.export_diaries()
+    service.audit(operator.username, "activity_diary.export", detail={"diary_count": days})
+    return Response(
+        archive, media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="activity-diaries.zip"'},
+    )
 
 
 @router.post("/api/v1/web/subjects/{participant_id}")

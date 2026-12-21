@@ -1,6 +1,8 @@
-# LEHUE-Manager v0.6.0
+# LEHUE-Manager v0.7.0
 
-本版与 LEHUE Mobile Android 0.7.1 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
+本版与 LEHUE Mobile Android 0.8.0 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
+
+新增[选填活动日记](docs/11_ACTIVITY_DIARY.md)。提交睡前问卷后可按时段记录，次晨交完晨间问卷可以补记。主试在被试列表查看，PI 在「系统」下载原始日记和逐小时数据。跳过日记不影响问卷进度、有效日、结题或补贴。
 
 光谱仪在本地独立记录。次晨先用厂商应用将昨天的完整原件保存到手机，再开始当天记录，最后一天次晨只保存。打开对应暴露日任务，选择原件并保持页面打开。若手机在上传后断网，重新打开该任务，先点“继续确认”。服务端会检查暂存的文件，确认缺失或不完整后再选择原件重传。出现“需核对”时保留文件并联系主试。上传回执与有效光谱日分开判定。
 

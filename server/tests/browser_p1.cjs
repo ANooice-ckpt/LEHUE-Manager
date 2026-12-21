@@ -57,6 +57,16 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
    if(u.pathname.endsWith('/flow') || u.pathname.endsWith('/replace-device'))return json({ok:true});
    if(u.pathname==='/api/v1/web/device-assignments')return json([]);
    if(u.pathname==='/api/v1/web/subjects')return json(subjects);
+   if(u.pathname==='/api/v1/web/subjects/001/activity-diaries'){
+     const sample={version:'activity_v1',is_workday:1,submitted_at_utc:'2026-09-15T00:01:00Z',
+        study_timezone:'Asia/Shanghai',segments:[{start:1400,end:1455,activity:'vehicle'}],
+        short_outings:[{hour:12,minutes:15}],outings_status:'added',
+        hours:[{hour:12,work:45,outdoor:15,short_outdoor:15},{hour:24,vehicle:15,unreported:45}]};
+     return json([{...sample,date_local:'2026-09-14',study_day:14,template_date:'2026-09-11',mode:'morning'},
+                  {...sample,date_local:'2026-09-11',study_day:11,template_date:'',mode:'evening',
+                   short_outings:[],outings_status:'unreported',hours:[{hour:24,vehicle:15,unreported:45}]}]);
+   }
+   if(u.pathname==='/api/v1/web/subjects/002/activity-diaries')return json([]);
    if(u.pathname===qcUrl&&method==='GET')return json(qcSnapshot(false));
    if(u.pathname===qcUrl+'/run'&&method==='POST')return json(qcSnapshot(true));
    if(u.pathname==='/api/v1/web/lighting')return json([]);
@@ -110,6 +120,23 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
   await page.click('[data-tab="subjects"]');
   const active=page.locator('#subjectRows tr[data-participant-id="001"]');
   await active.waitFor();
+  assert.equal(await page.locator('[data-activity-diary="003"]').count(),0);
+  await page.click('[data-activity-diary="001"]');
+  await page.waitForSelector('#activityDiaryDate');
+  const diaryBody=page.locator('#activityDiaryBody');
+  assert.match(await diaryBody.innerText(),/次晨补填.*沿用并核对 2026-09-11/);
+  assert.match(await diaryBody.innerText(),/次日 00:15/);
+  await diaryBody.locator('summary').click();
+  assert.match(await diaryBody.innerText(),/室内工作或学习 45 分钟.*其中短时户外 15 分钟/);
+  await page.selectOption('#activityDiaryDate','1');
+  assert.match(await diaryBody.innerText(),/睡前填写.*直接填写/);
+  assert.match(await diaryBody.innerText(),/额外短时户外 · 未填/);
+  await page.click('[data-close="activityDiaryDialog"]');
+  await page.click('[data-activity-diary="002"]');
+  await diaryBody.getByText('暂无已提交的活动日记。').waitFor();
+  assert.equal(await page.locator('#activityDiaryDate').isVisible(),false);
+  await page.click('[data-close="activityDiaryDialog"]');
+  assert.equal(await page.locator('#tab-system a[href="/api/v1/web/activity-diaries/export"]').count(),1);
   devices.push({pack_id:'D04',status:'available',revision:8});
   await page.evaluate(()=>openReplaceDevice('001'));
   assert.equal(await page.inputValue('#replacePack'),'');
@@ -203,6 +230,6 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
   assert.match(await page.locator('#submissionNotice').innerText(),/已有提交记录/);
   assert.equal(questionnairePosts,2);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({passed:['immediate stop requires matching ID','hold reminders for one exposure day','device return flow','stale replacement retains previous pack','candidate action filter and stable identity','device edit preserves serials and supports repair','cancel requires physical disposition','running controls and prepared subject skip action','normal exposure end locks day 14 on day 15','closeout shows outstanding tasks','first-day boundary excluded from participant reminders','single QC snapshot per operation with correct participant records','short teaching test shown as passed','collapsed dated historical tasks','saved form survives refresh failure','lost submit response verified','mobile width and final-morning reminder'],errors}));
+  console.log(JSON.stringify({passed:['activity diary review, day switching and empty state','immediate stop requires matching ID','hold reminders for one exposure day','device return flow','stale replacement retains previous pack','candidate action filter and stable identity','device edit preserves serials and supports repair','cancel requires physical disposition','running controls and prepared subject skip action','normal exposure end locks day 14 on day 15','closeout shows outstanding tasks','first-day boundary excluded from participant reminders','single QC snapshot per operation with correct participant records','short teaching test shown as passed','collapsed dated historical tasks','saved form survives refresh failure','lost submit response verified','mobile width and final-morning reminder'],errors}));
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

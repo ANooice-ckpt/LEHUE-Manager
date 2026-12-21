@@ -30,6 +30,9 @@ function subjectActions(row) {
     actions.push(`<button class="btn small" data-onboarding="${id}">配置卡</button>`);
   }
   actions.push(`<button class="btn small" data-gps-track="${id}">轨迹</button>`);
+  if (['running', 'completed'].includes(row.status)) {
+    actions.push(`<button class="btn small" data-activity-diary="${id}">活动日记</button>`);
+  }
   return actions.join('');
 }
 
@@ -88,6 +91,7 @@ $('subjectRows').addEventListener('click', event => {
   else if (data.editSubject) openSubjectEdit(data.editSubject);
   else if (data.onboarding) openOnboarding(data.onboarding);
   else if (data.gpsTrack) openGpsTrack(data.gpsTrack);
+  else if (data.activityDiary) openActivityDiaries(data.activityDiary);
   else if (data.skipPreparationTest) skipPreparationTest(data.skipPreparationTest);
 });
 

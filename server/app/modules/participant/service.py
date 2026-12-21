@@ -17,6 +17,7 @@ from app.modules.gps import service as gps_service
 from app.modules.light import service as light_service
 from app.modules.questionnaire import FORM_VERSION, get_form, list_forms, validate_answers
 from app.modules.study.schedule import form_target_date, study_bounds, study_schedule
+from . import diary
 
 
 def now_iso() -> str:
@@ -272,6 +273,7 @@ def portal_state(token: str) -> dict:
             "progress": {"completed": completed_tests, "expected": 2, "percent": round(completed_tests / 2 * 100), "days": []},
             "readiness": {"gps_test_received": gps_ok, "lighting_test_uploaded": light_ok, "ready": subject["status"] == "ready"},
             "gps": _gps_state(subject["participant_id"]), "lighting": light_state, "lighting_tasks": [light_state], "forms": [],
+            "activity_diaries": [],
             "notice": "当前为测试/教学模式。请实际练习一次短时记录、断开蓝牙、重新连接并保存原始文件、上传，再开启新记录。完成 GPS 回传和可解析 Lighting 测试上传后自动标记 Ready；不要求测试文件达到 7200 条。",
             "help": [],
         }
@@ -291,6 +293,7 @@ def portal_state(token: str) -> dict:
         completed = {(r["form_key"], r["date_local"]): r["submitted_at_utc"] for r in responses}
         progress = _portal_progress(conn, subject, targets, completed)
         waiting = _waiting_lighting(conn, subject)
+        activity_diaries = diary.tasks(conn, subject, local_now)
     forms = []
     history_days = max(1, (min(local_now.date(), study_end) - study_start).days) if study_start and study_end else 1
     for days_back in range(history_days + 1):
@@ -391,6 +394,7 @@ def portal_state(token: str) -> dict:
         "gps": _gps_state(subject["participant_id"]),
         "lighting": lighting,
         "lighting_tasks": lighting_tasks,
+        "activity_diaries": activity_diaries,
         "forms": forms,
         # A completed task can belong to a different submission in a second tab.
         # Report the original attempt even after a make-up task leaves the list.
@@ -493,6 +497,28 @@ def _client_submission_time(value: str) -> str:
         return stamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("客户端提交时间必须包含时区") from exc
+
+
+def submit_activity_diary(token: str, data: dict) -> dict:
+    subject = _resolve_subject(token)
+    if not subject:
+        raise LookupError("invalid participant link")
+    started = _client_submission_time(data.get("client_started_at_utc"))
+    sent = _client_submission_time(data.get("client_submitted_at_utc"))
+    if not started or not sent:
+        raise ValueError("请保留日记的开始和提交时间")
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        latest = conn.execute(
+            "SELECT * FROM study_subjects WHERE participant_id=? AND portal_token_id=?",
+            (subject["participant_id"], subject["portal_token_id"]),
+        ).fetchone()
+        if not latest:
+            raise LookupError("invalid participant link")
+        if study_bounds(latest) != study_bounds(subject):
+            raise ValueError("实验日期已变更，请重新核对")
+        now = datetime.now(ZoneInfo(settings.study_timezone))
+        return diary.save(conn, latest, data, now, settings.study_timezone, started, sent)
 
 
 def submit_questionnaire(
