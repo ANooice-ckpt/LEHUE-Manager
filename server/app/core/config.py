@@ -187,6 +187,9 @@ class Settings:
             Fernet(key.encode("ascii"))
         except (ValueError, UnicodeEncodeError) as exc:
             raise RuntimeError("CREDENTIAL_ENCRYPTION_KEY must be a valid Fernet key") from exc
+        other_bucket = self.oss_bucket_prod if self.runtime_env == "test" else self.oss_bucket_test
+        if self.backup_oss_bucket and self.backup_oss_bucket == other_bucket:
+            raise RuntimeError("Backup bucket must not point to the other environment's Lighting bucket")
         if self.light_storage_backend != "oss":
             return
         if not self.oss_bucket or not (self.oss_region or self.oss_endpoint):
@@ -196,9 +199,6 @@ class Settings:
         expected_bucket = self.oss_bucket_test if self.runtime_env == "test" else self.oss_bucket_prod
         if self.oss_bucket != expected_bucket:
             raise RuntimeError("OSS_BUCKET does not match the selected runtime environment")
-        other_bucket = self.oss_bucket_prod if self.runtime_env == "test" else self.oss_bucket_test
-        if self.backup_oss_bucket == other_bucket:
-            raise RuntimeError("Backup bucket must not point to the other environment's Lighting bucket")
         if self.oss_credential_mode == "access_key" and (not self.oss_access_key_id or not self.oss_access_key_secret):
             raise RuntimeError("OSS access_key mode requires OSS_ACCESS_KEY_ID and OSS_ACCESS_KEY_SECRET")
 

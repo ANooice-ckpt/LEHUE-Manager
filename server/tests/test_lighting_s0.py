@@ -43,7 +43,7 @@ def _timed_light_csv(day: str, count: int = 2) -> bytes:
     return ("\n".join(rows) + "\n").encode()
 
 
-def test_content_date_qc_warns_only_for_clear_wrong_day(monkeypatch):
+def test_content_date_qc_checks_all_parseable_timestamps(monkeypatch):
     with tempfile.TemporaryDirectory() as td:
         _, _, light, _, _, _ = _reload(monkeypatch, td)
         warning = light.CONTENT_DATE_WARNING
@@ -63,10 +63,10 @@ def test_content_date_qc_warns_only_for_clear_wrong_day(monkeypatch):
         assert light.parse_light_bytes("anything.csv", exif_time, "2026-08-10")["parse_error"] == warning
 
         uncertain = _timed_light_csv("2026-08-01") + b"not-a-time,100,80,No\n"
-        assert light.parse_light_bytes("anything.csv", uncertain, "2026-08-10")["parse_error"] == ""
+        assert light.parse_light_bytes("anything.csv", uncertain, "2026-08-10")["parse_error"] == warning
 
         missing_time = _timed_light_csv("2026-08-01") + b",100,80,No\n"
-        assert light.parse_light_bytes("anything.csv", missing_time, "2026-08-10")["parse_error"] == ""
+        assert light.parse_light_bytes("anything.csv", missing_time, "2026-08-10")["parse_error"] == warning
 
 
 def test_lighting_upload_and_daily_qc(monkeypatch):
@@ -216,6 +216,17 @@ def test_oss_direct_upload_can_resume_and_finish_qc(monkeypatch):
                 self.data = None
                 self.key = ""
                 self.digest = ""
+                self.canonical = {}
+
+            def save(self, path, object_key):
+                from app.modules.light.storage import LightObjectHead
+                assert object_key != self.key
+                self.canonical[object_key] = path.read_bytes()
+                return LightObjectHead(len(self.canonical[object_key]))
+
+            def delete(self, object_key):
+                assert object_key == self.key
+                self.data = None
 
             def exists(self, object_key):
                 return self.data is not None and object_key == self.key
@@ -249,6 +260,7 @@ def test_oss_direct_upload_can_resume_and_finish_qc(monkeypatch):
         finished = light.complete_direct_upload("001", first["upload_uid"])
         assert finished["quality"] == "valid"
         assert finished["upload_status"] == "qc"
+        assert list(storage.canonical.values()) == [raw] and storage.data is None
         duplicate = light.prepare_direct_upload("001", today.isoformat(), "any-name.csv", len(raw), digest)
         assert duplicate["duplicate"] and duplicate["status"] == "qc" and duplicate["uploaded"]
         assert "upload_url" not in duplicate

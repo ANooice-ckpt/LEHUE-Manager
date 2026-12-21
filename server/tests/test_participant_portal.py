@@ -132,7 +132,8 @@ def test_participant_portal_questionnaire_flow(monkeypatch):
                     "sleep_influences": ["none"],
                 }},
             )
-            assert duplicate.status_code == 400
+            assert duplicate.status_code == 200 and duplicate.json()["duplicate"] is True
+            assert duplicate.json()["submitted_at_utc"] == morning.json()["submitted_at_utc"]
 
             state2 = client.get(f"/api/v1/portal/{token}").json()
             morning_state = next(x for x in state2["forms"] if x["key"] == "morning" and not x["is_makeup"])

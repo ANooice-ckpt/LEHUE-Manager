@@ -130,7 +130,7 @@ docker compose exec api python scripts/create_participant.py TEST01
 - Password: 上一步生成的 password
 - Monitoring/定位模式：统一选择 **Move**
 - Android：Move interval 设为 `10 s`
-- iOS：`locatorInterval=10`、`locatorDisplacement=10`、`adapt=0`、`downgrade=0`
+- iOS：`locatorInterval=10`、`locatorDisplacement=100`、`adapt=0`、`downgrade=0`
 
 10 秒是目标采样设置，不是逐点验收条件。系统后台调度、定位环境、网络和离线补传会令实际间隔变化；Admin 会把近期收到但记录时间明显较早的数据标为“补传中”。这些推荐值也显示在 Admin 被试凭据窗口旁，方便 RA 现场核对。
 
@@ -174,7 +174,7 @@ OSS_PUBLIC_ENDPOINT=https://oss-cn-hongkong.aliyuncs.com
 
 不要在 PROD `.env` 配置长期 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`。RAM Role 至少需要 Lighting 前缀的 Put/Get/Head/Delete 权限，以及备份 bucket 前缀的 Put 权限；TEST 与 PROD 使用不同 role 和 bucket。
 
-Participant Portal 使用限定 object key、短时有效的签名 PUT URL。Lighting bucket 的 CORS 只允许正式 Portal Origin、`PUT` 和 `x-oss-meta-sha256`，例如允许来源 `https://gps.example.com`；修改域名后同步更新 CORS。上传状态保存在 SQLite：`pending` 可继续上传、`uploaded` 可重新触发 QC、`qc` 表示 acquisition QC 已落库。
+Participant Portal 只获暂存对象的限时 PUT 签名，正式对象由服务端单独保存。Lighting bucket 的 CORS 只允许正式 Portal Origin、`PUT`、`content-type` 和 `x-oss-meta-sha256`，例如允许来源 `https://gps.example.com`；修改域名后同步更新 CORS。上传状态保存在 SQLite：`pending` 可继续上传、`uploaded` 可重新触发 QC、`qc` 表示 acquisition QC 已落库，`abandoned` 表示主试填写原因后停止跟进该项。
 
 配置独立私有备份桶（不要使用公开读写权限）：
 

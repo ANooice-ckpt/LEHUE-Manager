@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, Response as FastAPIResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from app.core import web_security
 from app.core.config import settings
@@ -55,11 +56,6 @@ def admin_page():
 @router.get("/admin/style.css")
 def admin_css():
     return FileResponse(WEB_ROOT / "style.css", media_type="text/css")
-
-
-@router.get("/admin/app.js")
-def admin_js():
-    return FileResponse(WEB_ROOT / "app.js", media_type="application/javascript")
 
 
 @router.get("/admin/vendor/leaflet.css")
@@ -175,7 +171,12 @@ async def reset_password(username: str, request: Request, operator=Depends(requi
 
 @router.get("/api/v1/web/backup")
 def download_backup(operator=Depends(require_pi)):
-    zip_path, temp_dir = create_system_backup()
+    try:
+        zip_path, temp_dir = create_system_backup()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409, detail="备份未通过一致性检查。请核对 GPS 待归档、归档文件、两库绑定和凭据后重试。"
+        ) from exc
     service.audit(operator.username, "system.backup.download")
     return FileResponse(
         zip_path,
@@ -298,7 +299,7 @@ async def start_subject(participant_id: str, request: Request, operator=Depends(
 @router.post("/api/v1/web/subjects/{participant_id}/prepare")
 async def prepare_subject(participant_id: str, request: Request, operator=Depends(require_operator_write)):
     try:
-        return service.prepare_subject(
+        return await run_in_threadpool(service.prepare_subject,
             participant_id, await request.json(), operator.username, str(request.base_url).rstrip("/")
         )
     except ValueError as exc:
@@ -334,7 +335,8 @@ async def device_upsert(request: Request, operator=Depends(require_operator_writ
 @router.post("/api/v1/web/devices/{pack_id}/flow")
 async def device_flow(pack_id: str, request: Request, operator=Depends(require_operator_write)):
     try:
-        return service.update_device_flow(pack_id, str((await request.json()).get("action") or ""), operator.username)
+        changes = await request.json()
+        return service.update_device_flow(pack_id, str(changes.get("action") or ""), operator.username, changes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -362,7 +364,7 @@ async def lighting_upload(participant_id: str, date_local: str, filename: str, r
     path = None
     try:
         path = await light_service.request_to_temp(request, filename)
-        return service.upload_lighting_path(participant_id, date_local, filename, path, operator.username)
+        return await run_in_threadpool(service.upload_lighting_path, participant_id, date_local, filename, path, operator.username)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
@@ -382,6 +384,16 @@ async def end_exposure(participant_id: str, request: Request, operator=Depends(r
 async def terminate_subject(participant_id: str, request: Request, operator=Depends(require_operator_write)):
     try:
         return service.end_exposure(participant_id, await request.json(), operator.username, early=True)
+    except service.closeout.LaterRecords as exc:
+        raise HTTPException(status_code=409, detail={"code":"later_records","message":str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v1/web/subjects/{participant_id}/withdraw")
+def withdraw_subject(participant_id: str, data: dict, operator=Depends(require_operator_write)):
+    try:
+        return service.withdraw_subject(participant_id, data, operator.username)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -400,6 +412,19 @@ def lighting_rerun_qc(upload_uid: str, operator=Depends(require_operator_write))
         return service.rerun_lighting_qc(upload_uid, operator.username)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v1/web/lighting/{upload_uid}/abandon")
+async def abandon_lighting(upload_uid: str, request: Request, operator=Depends(require_operator_write)):
+    data = await request.json()
+    reason = data.get("reason") if isinstance(data, dict) else None
+    if not isinstance(reason, str) or not reason.strip():
+        raise HTTPException(status_code=400, detail="请填写不再继续此项上传的原因")
+    try:
+        await run_in_threadpool(light_service.abandon_pending, upload_uid, operator.username, reason.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True}
 
 
 @router.get("/api/v1/web/subjects/{participant_id}/credentials")
@@ -438,14 +463,31 @@ def daily_qc(operator=Depends(require_operator)):
     return service.daily_qc(False)
 
 
+@router.get("/api/v1/web/subjects/{participant_id}/contact-link")
+def participant_contact_link(participant_id: str, date_local: str = "", operator=Depends(require_operator)):
+    return {"portal_url": service.contact_link(participant_id, operator.username, date_local)}
+
+
 @router.post("/api/v1/web/daily-qc/run")
 def daily_qc_run(operator=Depends(require_operator_write)):
     return service.daily_qc(True, operator.username)
 
 
 @router.post("/api/v1/web/incidents")
-async def incident_add(request: Request, operator=Depends(require_operator_write)):
-    return {"incident_uid":service.add_incident(await request.json(), operator.username)}
+def incident_add(data: dict, operator=Depends(require_operator_write)):
+    try:
+        return {"incident_uid": service.add_incident(data, operator.username)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v1/web/incidents/group-status")
+def incident_group_status(data: dict, operator=Depends(require_operator_write)):
+    try:
+        service.update_incident_group(data.get("incident_uids"), str(data.get("status") or ""), operator.username)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/api/v1/web/incidents/{incident_uid}/status")

@@ -1,31 +1,29 @@
 from __future__ import annotations
 
-import csv
-import hashlib
-import math
+import json
+import logging
 import os
 import re
 import secrets
-import statistics
 import tempfile
-import zipfile
-from datetime import date, datetime, time, timedelta, timezone
+import threading
+from datetime import date, datetime, timezone
 from pathlib import Path
-from xml.etree import ElementTree as ET
-from zoneinfo import ZoneInfo
 
 from app.core.config import settings
-from app.core.db import db, refresh_subject_ready
-from app.modules.gps import service as gps_service
-from app.modules.light.storage import get_light_storage
+from app.core.db import db
+from app.modules.study.readiness import refresh_subject_ready
+from app.modules.light.storage import file_sha256, get_light_storage
+from app.modules.study.schedule import study_bounds
 
-EXPECTED_SAMPLES = 7200
-VALID_THRESHOLD_PCT = 90.0
-PARSER_VERSION = "light-v4"
-ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".txt"}
-CONTENT_DATE_WARNING = "文件已收到，但记录时间似乎与本实验日不符，请确认是否选错文件并重新上传"
-TIME_LABELS = ("modify time", "modified time", "record time", "recorded time", "date time", "datetime", "timestamp", "time")
+from app.modules.light.parser import (
+    ALLOWED_EXTENSIONS, CONTENT_DATE_WARNING, EXPECTED_SAMPLES, PARSER_VERSION,
+    VALID_THRESHOLD_PCT, _record_date, parse_file,
+)
+
 SHORT_COVERAGE_MINUTES = 8 * 60
+_parse_slots = threading.BoundedSemaphore(2)
+_logger = logging.getLogger(__name__)
 
 
 def now_iso() -> str:
@@ -43,266 +41,11 @@ def normalize_date(value: str) -> str:
         return ""
 
 
-def _to_float(value):
-    if value is None:
-        return None
-    text = str(value).strip().replace(",", "")
-    if not text or text.lower() in {"nan", "none", "null", "--", "-"}:
-        return None
-    try:
-        number = float(text)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
-def _is_saturated(value) -> bool:
-    return str(value or "").strip().lower() in {"yes", "true", "1", "y", "saturate", "saturated", "sat", "饱和", "是"}
-
-
-def _xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
-    try:
-        raw = zf.read("xl/sharedStrings.xml")
-    except KeyError:
-        return []
-    ns = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    root = ET.fromstring(raw)
-    return ["".join((node.text or "") for node in item.findall(".//a:t", ns)) for item in root.findall("a:si", ns)]
-
-
-def _xlsx_col_index(ref: str) -> int:
-    match = re.match(r"([A-Z]+)", ref or "")
-    if not match:
-        return 0
-    result = 0
-    for char in match.group(1):
-        result = result * 26 + ord(char) - 64
-    return result - 1
-
-
-def _rows_from_xlsx(path: Path) -> list[list[str]]:
-    ns = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    rows: list[list[str]] = []
-    with zipfile.ZipFile(path) as zf:
-        shared = _xlsx_shared_strings(zf)
-        sheets = sorted(name for name in zf.namelist() if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"))
-        for sheet in sheets:
-            root = ET.fromstring(zf.read(sheet))
-            for row in root.findall(".//a:sheetData/a:row", ns):
-                values: dict[int, str] = {}
-                for cell in row.findall("a:c", ns):
-                    index = _xlsx_col_index(cell.attrib.get("r", ""))
-                    value = ""
-                    scalar = cell.find("a:v", ns)
-                    inline = cell.find("a:is", ns)
-                    if scalar is not None:
-                        value = scalar.text or ""
-                        if cell.attrib.get("t") == "s":
-                            try:
-                                value = shared[int(value)]
-                            except (IndexError, ValueError):
-                                pass
-                    elif inline is not None:
-                        value = "".join((node.text or "") for node in inline.findall(".//a:t", ns))
-                    values[index] = str(value).strip()
-                if values:
-                    rows.append([values.get(index, "") for index in range(max(values) + 1)])
-    return rows
-
-
-def _rows_from_text(path: Path) -> list[list[str]]:
-    last_error: Exception | None = None
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16", "big5"):
-        try:
-            with path.open("r", encoding=encoding, newline="") as handle:
-                sample = handle.read(4096)
-                handle.seek(0)
-                try:
-                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
-                except csv.Error:
-                    dialect = csv.excel
-                return [[str(value).strip() for value in row] for row in csv.reader(handle, dialect)]
-        except (UnicodeError, csv.Error) as exc:
-            last_error = exc
-    raise ValueError(f"CSV/TXT 编码或格式无法读取：{last_error}")
-
-
-def _label(value: str) -> str:
-    return re.sub(r"\s+", " ", str(value or "").strip().lower())
-
-
-def _extract_repeated_records(rows: list[list[str]]) -> list[dict]:
-    records: list[dict] = []
-    current: dict = {}
-    saw_repeated_marker = False
-
-    def finish() -> None:
-        nonlocal current
-        if current and ("photopic" in current or "melanopic" in current or "modify_time" in current):
-            records.append(current)
-        current = {}
-
-    for row in rows:
-        if not row:
-            continue
-        key = _label(row[0])
-        value = row[1] if len(row) > 1 else ""
-        if key == "file name":
-            saw_repeated_marker = True
-            if current and ("photopic" in current or "melanopic" in current or "modify_time" in current):
-                finish()
-            current = {"file_name": value}
-        elif key == "modify time":
-            saw_repeated_marker = True
-            if current and ("modify_time" in current or "photopic" in current or "melanopic" in current):
-                finish()
-            current["modify_time"] = value
-        elif key == "is saturate":
-            current["saturate"] = value
-        elif key == "photopic lux":
-            current["photopic"] = _to_float(value)
-        elif key == "melanopic":
-            current["melanopic"] = _to_float(value)
-    finish()
-    if not saw_repeated_marker:
-        return []
-    return [record for record in records if "photopic" in record or "melanopic" in record]
-
-
-def _extract_table_records(rows: list[list[str]]) -> list[dict]:
-    for index, row in enumerate(rows[:80]):
-        labels = [_label(value) for value in row]
-        if "photopic lux" not in labels or "melanopic" not in labels:
-            continue
-        photo_index = labels.index("photopic lux")
-        melanopic_index = labels.index("melanopic")
-        saturated_index = labels.index("is saturate") if "is saturate" in labels else -1
-        time_index = next((labels.index(label) for label in TIME_LABELS if label in labels), -1)
-        records: list[dict] = []
-        for values in rows[index + 1:]:
-            if not any(str(value).strip() for value in values):
-                continue
-            record = {
-                "photopic": _to_float(values[photo_index] if photo_index < len(values) else None),
-                "melanopic": _to_float(values[melanopic_index] if melanopic_index < len(values) else None),
-            }
-            if saturated_index >= 0:
-                record["saturate"] = values[saturated_index] if saturated_index < len(values) else ""
-            if time_index >= 0:
-                record["modify_time"] = values[time_index] if time_index < len(values) else ""
-            records.append(record)
-        return records
-    return []
-
-
-def _stats(values: list[float]) -> tuple[float | None, float | None, float | None]:
-    if not values:
-        return None, None, None
-    return round(sum(values) / len(values), 3), round(float(statistics.median(values)), 3), round(max(values), 3)
-
-
-def _record_date(value: str) -> date | None:
-    text = str(value or "").strip()
-    match = re.search(r"(?<!\d)(20\d{2})[-/.:](\d{1,2})[-/.:](\d{1,2})(?!\d)", text)
-    if not match:
-        match = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", text)
-    if not match:
-        return None
-    try:
-        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    except ValueError:
-        return None
-
-
-def _record_datetime(value: str) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    normalized = text.replace("/", "-")
-    for candidate in (normalized, normalized.replace(".", "-", 2)):
-        try:
-            return datetime.fromisoformat(candidate.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    match = re.search(r"(20\d{2})[-:](\d{1,2})[-:](\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?", text)
-    if not match:
-        return None
-    try:
-        values = [int(value or 0) for value in match.groups()]
-        return datetime(*values)
-    except ValueError:
-        return None
-
-
-def _record_time_range(records: list[dict]) -> tuple[str, str, float | None]:
-    parsed = [value for record in records if (value := _record_datetime(record.get("modify_time"))) is not None]
-    if len(parsed) < 2:
-        return "", "", None
-    start, end = min(parsed), max(parsed)
-    return start.isoformat(), end.isoformat(), round((end - start).total_seconds() / 60, 1)
-
-
-def _content_date_warning(records: list[dict], date_local: str) -> str:
-    if not date_local:
-        return ""
-    raw_times = [str(record.get("modify_time") or "").strip() for record in records]
-    if not records or any(not value for value in raw_times):
-        return ""
-    parsed_dates = [_record_date(value) for value in raw_times]
-    if any(value is None for value in parsed_dates):
-        return ""
-    experiment_day = date.fromisoformat(date_local)
-    # A normal 20-hour record starts on its assigned day and may cross midnight.
-    # Merely overlapping the following day must not make it that day's record.
-    return CONTENT_DATE_WARNING if (
-        min(parsed_dates) != experiment_day
-        or max(parsed_dates) > experiment_day + timedelta(days=1)
-    ) else ""
-
-
-def parse_light_path(filename: str, path: Path, date_local: str = "") -> dict:
-    suffix = Path(filename or "").suffix.lower()
-    if suffix not in ALLOWED_EXTENSIONS:
-        raise ValueError("Lighting 只支持 .csv、.xlsx 或 .txt")
-    rows = _rows_from_xlsx(path) if suffix == ".xlsx" else _rows_from_text(path)
-    records = _extract_repeated_records(rows) or _extract_table_records(rows)
-    date_warning = _content_date_warning(records, date_local)
-    total = len(records)
-    photopic_values: list[float] = []
-    melanopic_values: list[float] = []
-    saturated = 0
-    for record in records:
-        is_saturated = _is_saturated(record.get("saturate"))
-        saturated += int(is_saturated)
-        photopic = record.get("photopic")
-        melanopic = record.get("melanopic")
-        if photopic is not None and melanopic is not None and not is_saturated:
-            photopic_values.append(photopic)
-            melanopic_values.append(melanopic)
-    valid = len(photopic_values)
-    valid_pct = round(valid / EXPECTED_SAMPLES * 100, 1)
-    quality = "unreadable" if total <= 0 else "valid" if valid * 100 >= EXPECTED_SAMPLES * VALID_THRESHOLD_PCT else "insufficient"
-    photo_mean, photo_median, photo_max = _stats(photopic_values)
-    melanopic_mean, melanopic_median, melanopic_max = _stats(melanopic_values)
-    record_start, record_end, coverage_minutes = _record_time_range(records)
-    return {
-        "records_expected": EXPECTED_SAMPLES,
-        "records_total": total,
-        "records_valid": valid,
-        "records_saturated": saturated,
-        "valid_pct": valid_pct,
-        "quality": quality,
-        "photopic_mean": photo_mean,
-        "photopic_median": photo_median,
-        "photopic_max": photo_max,
-        "melanopic_mean": melanopic_mean,
-        "melanopic_median": melanopic_median,
-        "melanopic_max": melanopic_max,
-        "record_start": record_start,
-        "record_end": record_end,
-        "coverage_minutes": coverage_minutes,
-        "parse_error": date_warning if total else "未识别到 Photopic Lux / Melanopic 光谱记录",
-    }
+def parse_light_path(filename: str, path: Path, date_local: str = "", *, is_test: bool = False) -> dict:
+    return parse_file(
+        filename, path, date_local, study_timezone=settings.study_timezone,
+        require_spectrum=settings.runtime_env == "prod" and not is_test,
+    )
 
 
 def parse_light_bytes(filename: str, raw: bytes, date_local: str = "") -> dict:
@@ -354,17 +97,12 @@ def _public_upload(row, duplicate: bool = False) -> dict:
     return result
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _parse_qc(filename: str, path: Path, date_local: str) -> dict:
+def _parse_qc(filename: str, path: Path, date_local: str, *, is_test: bool) -> dict:
     try:
-        return parse_light_path(filename, path, date_local)
+        with _parse_slots:
+            return parse_light_path(filename, path, date_local, is_test=is_test)
+    except (OSError, MemoryError):
+        raise  # Local resource failures are retryable, not a diagnosis of the raw.
     except Exception as exc:
         return {
             "records_expected": EXPECTED_SAMPLES, "records_total": 0, "records_valid": 0,
@@ -391,8 +129,11 @@ def _validate_upload(participant_id: str, date_local: str, filename: str, size_b
     if size_bytes > settings.light_upload_max_bytes:
         raise ValueError(f"Lighting 文件超过上传上限 {settings.light_upload_max_bytes // 1024 // 1024} MB")
     with db() as conn:
-        if not conn.execute("SELECT 1 FROM study_subjects WHERE participant_id=?", (participant_id,)).fetchone():
+        subject = conn.execute("SELECT status FROM study_subjects WHERE participant_id=?", (participant_id,)).fetchone()
+        if not subject:
             raise ValueError("participant not found")
+        if subject["status"] == "withdrawn":
+            raise ValueError("被试已退出，不能继续上传 Lighting")
     return participant_id, date_local, filename, suffix
 
 
@@ -406,200 +147,390 @@ def validate_filename_assignment(filename: str, participant_id: str, date_local:
             raise ValueError("文件名中的被试编号或实验日与当前任务不一致；请选择正确原始文件，不要修改文件名绕过检查")
 
 
+def _earlier_teaching(conn, row) -> bool:
+    if not row["is_test"]:
+        return False
+    started = conn.execute(
+        "SELECT preparation_started_at_utc FROM study_subjects WHERE participant_id=?", (row["participant_id"],),
+    ).fetchone()[0]
+    if not started:
+        return False
+    # Use the server reservation, not OSS Last-Modified (second resolution).
+    # Legacy rows only recorded uploaded_at_utc, including while pending.
+    timestamp = row["prepared_at_utc"] or row["uploaded_at_utc"]
+    return timestamp.rstrip("Z") < started.rstrip("Z")
+
+
 def _existing_upload(conn, participant_id: str, date_local: str, digest: str, is_test: bool):
     rows = conn.execute(
         "SELECT * FROM lighting_files WHERE participant_id=? AND sha256=? ORDER BY id",
         (participant_id, digest),
     ).fetchall()
-    for row in rows:
-        if row["date_local"] == date_local:
-            if bool(row["is_test"]) != is_test:
-                raise ValueError("该文件已用于另一采集阶段，测试文件不能作为正式记录；请选择对应阶段的原始文件")
-            return row
     if any(bool(row["is_test"]) != is_test for row in rows):
         raise ValueError("该文件已用于另一采集阶段，测试文件不能作为正式记录；请选择对应阶段的原始文件")
-    # Keep a clearly misassigned raw record intact while allowing submission to
-    # its actual start day. Pending or ambiguous files do not qualify for this.
-    assigned = [row for row in rows if not (
+    same_day = next((r for r in rows if r["date_local"] == date_local), None)
+    if same_day and same_day["upload_status"] == "qc":
+        if _earlier_teaching(conn, same_day):
+            raise ValueError("该文件已用于上次教学，请重新录制一段短时记录并上传")
+        return same_day
+    # An abandoned attempt no longer owns a date. Reopening it still has to
+    # compete with every other live reservation under the SQLite write lock.
+    assigned = [row for row in rows if row["date_local"] != date_local and row["upload_status"] != "abandoned" and not (
         row["upload_status"] == "qc" and row["parse_error"] == CONTENT_DATE_WARNING
         and _record_date(row["record_start"]) == date.fromisoformat(date_local)
     )]
     if assigned:
         assigned_dates = "、".join(dict.fromkeys(row["date_local"] for row in assigned))
+        if any(row["upload_status"] in {"pending", "uploaded"} for row in assigned):
+            raise ValueError(f"该文件在 {assigned_dates} 的上传尚未完成。请返回原任务完成检查；如选错日期，请联系主试放弃原上传后再选择正确任务")
         raise ValueError(f"这份原始文件已归属于 {assigned_dates} 实验日，不能重复归属到 {date_local}；请选择该日的原始文件。如原归属有误，请联系研究人员核对")
-    return None
+    return same_day
 
 
-def store_upload_path(participant_id: str, date_local: str, filename: str, source_path: Path, uploaded_by: str, is_test: bool = False) -> dict:
-    source_path = Path(source_path)
-    size_bytes = source_path.stat().st_size
-    participant_id, date_local, filename, suffix = _validate_upload(
-        participant_id, date_local, filename, size_bytes
+def _upload_row(conn, uid: str):
+    row = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (uid,)).fetchone()
+    if not row:
+        raise ValueError("Lighting upload not found")
+    return row
+
+
+def _guard_assignment(conn, participant_id, day, is_test, portal_token_id, *, resuming=False):
+    """Recheck after network IO, in the same write transaction as the state change."""
+    subject = conn.execute("SELECT * FROM study_subjects WHERE participant_id=?", (participant_id,)).fetchone()
+    if not subject:
+        raise ValueError("participant not found")
+    if portal_token_id is not None and (not portal_token_id or subject["portal_token_id"] != portal_token_id):
+        raise LookupError("invalid participant link")
+    if subject["status"] == "completed":
+        raise ValueError("实验已结题，不能继续上传 Lighting")
+    if subject["status"] == "withdrawn":
+        raise ValueError("被试已退出，不能继续上传 Lighting")
+    if is_test:
+        if portal_token_id is None and not resuming:
+            return  # An explicit operator import can classify a file as teaching only.
+        if subject["status"] not in {"scheduled", "ready"} or not subject["preparation_started_at_utc"]:
+            raise ValueError("教学阶段已结束，请刷新任务")
+    else:
+        start, end = study_bounds(subject)
+        if subject["status"] != "running" or not start or not end or not start <= date.fromisoformat(day) <= end:
+            raise ValueError("实验状态或日期已变更，请刷新任务")
+
+
+def _guard_stage(conn, original, portal_token_id):
+    latest = _upload_row(conn, original["upload_uid"])
+    _guard_assignment(conn, latest["participant_id"], latest["date_local"], latest["is_test"], portal_token_id)
+    if latest["upload_status"] == "abandoned":
+        raise ValueError("这次上传已放弃，请重新选择原文件上传")
+    if _earlier_teaching(conn, latest):
+        raise ValueError("该上传是在上次教学时发起的，请在本次教学任务中重新选择文件")
+    if latest["upload_status"] != "qc" and latest["object_key"] != original["object_key"]:
+        raise ValueError("Lighting 上传已切换到新的重试，请重新选择文件")
+    return latest
+
+
+def _new_key(participant_id: str, day: str, filename: str, *, staging: bool = False) -> str:
+    prefix = "pending" if staging else "light"
+    return f"raw/lighting/{participant_id}/{day}/{prefix}_{secrets.token_hex(16)}{Path(filename).suffix.lower()}"
+
+
+def _reserve(conn, participant_id, day, filename, size, digest, is_test, backend, uploaded_by, *, prepared_at=""):
+    uid = f"light_{secrets.token_hex(10)}"
+    key = _new_key(participant_id, day, filename, staging=True)
+    conn.execute(
+        """INSERT INTO lighting_files(
+            upload_uid,participant_id,date_local,original_filename,stored_path,storage_backend,object_key,
+            file_size_bytes,sha256,prepared_at_utc,uploaded_at_utc,uploaded_by,parser_version,quality,upload_status,is_test
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,'pending','pending',?)""",
+        (uid, participant_id, day, filename, key, backend, key, size, digest,
+         prepared_at or now_iso(), uploaded_by, PARSER_VERSION, int(is_test)),
     )
-    digest = _sha256_file(source_path)
+    return _upload_row(conn, uid)
+
+
+def _audit_stage(conn, row, reason: str, *, operator="system", action="lighting.stage.replace"):
+    # Preserve provenance when moving off an abandoned or damaged staging key.
+    detail = {name: row[name] for name in (
+        "participant_id", "date_local", "object_key", "original_filename", "file_size_bytes",
+        "prepared_at_utc", "uploaded_at_utc",
+    )}
+    detail["previous_status"] = row["upload_status"]
+    detail["reason"] = reason
+    conn.execute(
+        """INSERT INTO audit_log(occurred_at_utc,operator_username,action,entity_type,entity_id,detail_json)
+           VALUES(?,?,?,'lighting_file',?,?)""",
+        (now_iso(), operator, action, row["upload_uid"], json.dumps(detail, ensure_ascii=False)),
+    )
+
+
+def _abandon(conn, row, operator: str, reason: str):
+    if row["upload_status"] not in {"pending", "uploaded"}:
+        raise ValueError("只能放弃尚未完成上传或检查的文件")
+    _audit_stage(conn, row, reason, operator=operator, action="lighting.abandon")
+    conn.execute("UPDATE lighting_files SET upload_status='abandoned' WHERE upload_uid=?", (row["upload_uid"],))
+
+
+def _new_teaching_attempt(conn, participant_id: str, digest: str):
+    """An explicit new attempt may retire old, unfinished teaching transfers only."""
+    rows = conn.execute(
+        """SELECT * FROM lighting_files WHERE participant_id=? AND sha256=? AND is_test=1
+           AND upload_status<>'abandoned'""", (participant_id, digest),
+    ).fetchall()
+    for row in rows:
+        if _earlier_teaching(conn, row):
+            if row["upload_status"] == "qc":
+                raise ValueError("该文件已用于上次教学，请重新录制一段短时记录并上传")
+            _abandon(conn, row, "system", "本次教学重新上传，保留上次教学未完成的文件")
+
+
+def abandon_pending(upload_uid: str, operator: str, reason: str) -> dict:
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("请填写放弃本次上传的原因")
     with db() as conn:
-        existing = _existing_upload(conn, participant_id, date_local, digest, is_test)
-    if existing:
-        return _public_upload(existing, duplicate=True)
+        conn.execute("BEGIN IMMEDIATE")
+        row = _upload_row(conn, upload_uid)
+        _abandon(conn, row, operator, reason)
+        return {"ok": True, **_public_upload(_upload_row(conn, upload_uid))}
 
-    upload_uid = f"light_{secrets.token_hex(10)}"
-    object_key = f"raw/lighting/{participant_id}/{date_local}/{upload_uid}{suffix}"
-    storage = get_light_storage()
-    head = storage.save(source_path, object_key)
-    if head.size_bytes != size_bytes:
-        storage.delete(object_key)
-        raise RuntimeError("Lighting stored object size does not match upload")
 
+def _write_qc(conn, row, summary, *, key: str, uploaded_at: str, verified_at: str):
+    conn.execute(
+        """UPDATE lighting_files SET parser_version=:parser_version,
+               records_expected=:records_expected,records_total=:records_total,records_valid=:records_valid,
+               records_saturated=:records_saturated,valid_pct=:valid_pct,quality=:quality,
+               photopic_mean=:photopic_mean,photopic_median=:photopic_median,photopic_max=:photopic_max,
+               melanopic_mean=:melanopic_mean,melanopic_median=:melanopic_median,melanopic_max=:melanopic_max,
+               record_start=:record_start,record_end=:record_end,coverage_minutes=:coverage_minutes,
+               parse_error=:parse_error,stored_path=:key,object_key=:key,upload_status='qc',
+               uploaded_at_utc=:uploaded_at,verified_at_utc=:verified_at WHERE upload_uid=:uid""",
+        {**summary, "parser_version": PARSER_VERSION, "key": key, "uid": row["upload_uid"],
+         "uploaded_at": uploaded_at, "verified_at": verified_at},
+    )
+    if row["is_test"]:
+        refresh_subject_ready(conn, row["participant_id"], now_iso())
+    return _upload_row(conn, row["upload_uid"])
+
+
+def _cleanup(storage, key: str):
     try:
-        summary = _parse_qc(filename, source_path, date_local)
-        with db() as conn:
-            # Copying/parsing raw data stays outside the write transaction. Check
-            # again under SQLite's write lock so concurrent days cannot both win.
-            conn.execute("BEGIN IMMEDIATE")
-            existing = _existing_upload(conn, participant_id, date_local, digest, is_test)
-            if existing:
-                row = existing
-            else:
-                conn.execute(
-                    """INSERT INTO lighting_files(
-                        upload_uid,participant_id,date_local,original_filename,stored_path,storage_backend,object_key,file_size_bytes,sha256,
-                        uploaded_at_utc,uploaded_by,parser_version,records_expected,records_total,records_valid,
-                        records_saturated,valid_pct,quality,photopic_mean,photopic_median,photopic_max,
-                        melanopic_mean,melanopic_median,melanopic_max,record_start,record_end,coverage_minutes,parse_error
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        upload_uid, participant_id, date_local, filename, object_key, storage.backend, object_key,
-                        size_bytes, digest, now_iso(), uploaded_by, PARSER_VERSION,
-                        summary["records_expected"], summary["records_total"], summary["records_valid"], summary["records_saturated"],
-                        summary["valid_pct"], summary["quality"], summary["photopic_mean"], summary["photopic_median"],
-                        summary["photopic_max"], summary["melanopic_mean"], summary["melanopic_median"], summary["melanopic_max"],
-                        summary["record_start"], summary["record_end"], summary["coverage_minutes"], summary["parse_error"],
-                    ),
-                )
-                row = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (upload_uid,)).fetchone()
-                if is_test:
-                    conn.execute("UPDATE lighting_files SET is_test=1 WHERE upload_uid=?", (upload_uid,))
-                    refresh_subject_ready(conn, participant_id, now_iso())
-                    row = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (upload_uid,)).fetchone()
+        storage.delete(key)
     except Exception:
-        storage.delete(object_key)
+        # Cleanup is best effort. A temporary object is safe to retain and a
+        # failed delete must not make the client retry a committed upload.
+        _logger.warning("Lighting temporary object cleanup failed for %s", key)
+
+
+def _publish(storage, path, participant_id, day, filename, digest, uploaded_by, is_test, *,
+             portal_token_id, stage=None, original=None):
+    """Only server-owned keys can become canonical. Competing writers use distinct keys."""
+    size = path.stat().st_size
+    verified_at = now_iso()
+    key = _new_key(participant_id, day, filename)
+    head = storage.save(path, key)
+    if head.size_bytes != size or (head.sha256 and head.sha256 != digest):
+        _cleanup(storage, key)
+        raise RuntimeError("Lighting stored object does not match upload")
+    try:
+        summary = _parse_qc(filename, path, day, is_test=is_test)
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _guard_assignment(conn, participant_id, day, is_test, portal_token_id,
+                              resuming=bool(original and original["upload_status"] == "abandoned"))
+            current = _existing_upload(conn, participant_id, day, digest, is_test)
+            if current and current["upload_status"] == "qc":
+                result = _public_upload(current, duplicate=True)
+            else:
+                # Check the reservation under the write lock after all network IO.
+                if stage is not None:
+                    if not current or current["upload_status"] != "uploaded" or current["object_key"] != stage["object_key"]:
+                        raise ValueError("Lighting 上传已切换到新的重试，请重新选择文件")
+                    if _earlier_teaching(conn, current):
+                        raise ValueError("准备阶段已变化，请在本次教学任务中重新选择文件")
+                elif current:
+                    if (not original or original["object_key"] != current["object_key"]
+                            or (current["upload_status"] == "abandoned" and original["upload_status"] != "abandoned")):
+                        raise ValueError("Lighting 上传状态已变更，请重新选择文件")
+                    # A server-side retry can finish a phone upload that stopped
+                    # between prepare and PUT, using the same logical upload UID.
+                    _audit_stage(conn, current, "server_retry")
+                    conn.execute(
+                        """UPDATE lighting_files SET uploaded_by=?,original_filename=?,file_size_bytes=?,
+                           prepared_at_utc=CASE WHEN is_test=1 AND upload_status='abandoned' THEN ? ELSE prepared_at_utc END
+                           WHERE upload_uid=?""", (uploaded_by, filename, size, verified_at, current["upload_uid"]),
+                    )
+                if current is None:
+                    current = _reserve(conn, participant_id, day, filename, size, digest, is_test, storage.backend,
+                                       uploaded_by, prepared_at=verified_at)
+                if current["storage_backend"] != storage.backend:
+                    raise ValueError("Lighting storage backend does not match current environment")
+                received_at = current["uploaded_at_utc"] if current["upload_status"] == "uploaded" else ""
+                row = _write_qc(conn, current, summary, key=key, uploaded_at=received_at or verified_at, verified_at=verified_at)
+                result = _public_upload(row)
+    except Exception:
+        _cleanup(storage, key)
         raise
-    if existing:
-        storage.delete(object_key)
-    return _public_upload(row, duplicate=bool(existing))
+    if result["duplicate"]:
+        _cleanup(storage, key)
+    elif stage is not None and Path(stage["object_key"]).name.startswith("pending_"):
+        _cleanup(storage, stage["object_key"])
+    return result
 
 
-def prepare_direct_upload(participant_id: str, date_local: str, filename: str, size_bytes: int, sha256: str, is_test: bool = False) -> dict:
+def store_upload_path(participant_id: str, date_local: str, filename: str, source_path: Path, uploaded_by: str,
+                      is_test: bool = False, *, portal_token_id: str | None = None) -> dict:
+    source_path = Path(source_path)
+    participant_id, date_local, filename, _ = _validate_upload(
+        participant_id, date_local, filename, source_path.stat().st_size
+    )
+    digest = file_sha256(source_path)
+    with db() as conn:
+        if is_test:
+            conn.execute("BEGIN IMMEDIATE")
+            _guard_assignment(conn, participant_id, date_local, True, portal_token_id)
+            _new_teaching_attempt(conn, participant_id, digest)
+        existing = _existing_upload(conn, participant_id, date_local, digest, is_test)
+    if existing and existing["upload_status"] == "qc":
+        return _public_upload(existing, duplicate=True)
+    return _publish(get_light_storage(), source_path, participant_id, date_local, filename, digest, uploaded_by,
+                    is_test, portal_token_id=portal_token_id, original=existing)
+
+
+def _replace_stage(conn, row, reason: str):
+    _audit_stage(conn, row, reason)
+    key = _new_key(row["participant_id"], row["date_local"], row["original_filename"], staging=True)
+    conn.execute(
+        """UPDATE lighting_files SET object_key=?,stored_path=?,upload_status='pending',uploaded_at_utc='',
+           prepared_at_utc=CASE WHEN is_test=1 AND upload_status='abandoned' THEN ? ELSE prepared_at_utc END
+           WHERE upload_uid=? AND object_key=? AND upload_status=?""",
+        (key, key, now_iso(), row["upload_uid"], row["object_key"], row["upload_status"]),
+    )
+
+
+def _check_stage(storage, row, portal_token_id):
+    """Observe OSS outside SQLite, then apply only to the revision we observed."""
+    if row["storage_backend"] != storage.backend:
+        raise ValueError("Lighting storage backend does not match current environment")
+    uid, key = row["upload_uid"], row["object_key"]
+    try:
+        head = storage.head(key) if storage.exists(key) else None
+    except Exception:
+        with db() as conn:
+            latest = _guard_stage(conn, row, portal_token_id)
+        if latest["upload_status"] == "qc":
+            return latest
+        raise
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        latest = _guard_stage(conn, row, portal_token_id)
+        if latest["upload_status"] != row["upload_status"]:
+            return latest
+        if head is not None and head.size_bytes == row["file_size_bytes"] and head.sha256 == row["sha256"]:
+            # Metadata is only a hint that the PUT finished. Downloaded SHA256
+            # must still match before assigning a canonical key.
+            conn.execute(
+                """UPDATE lighting_files SET upload_status='uploaded',uploaded_at_utc=?
+                   WHERE upload_uid=? AND object_key=? AND upload_status='pending'""",
+                (getattr(head, "modified_at_utc", "") or now_iso(), uid, key),
+            )
+        elif head is not None or row["upload_status"] == "uploaded":
+            _replace_stage(conn, row, "metadata_mismatch" if head else "missing_object")
+        return _upload_row(conn, uid)
+
+
+def prepare_direct_upload(participant_id: str, date_local: str, filename: str, size_bytes: int, sha256: str,
+                          is_test: bool = False, *, portal_token_id: str | None = None) -> dict:
     if settings.light_storage_backend != "oss":
         raise ValueError("Direct upload is available only with OSS storage")
-    participant_id, date_local, filename, suffix = _validate_upload(
-        participant_id, date_local, filename, int(size_bytes)
-    )
+    size_bytes = int(size_bytes)
+    participant_id, date_local, filename, _ = _validate_upload(participant_id, date_local, filename, size_bytes)
     digest = str(sha256 or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Lighting SHA256 is invalid")
-    upload_uid = f"light_{secrets.token_hex(10)}"
-    object_key = f"raw/lighting/{participant_id}/{date_local}/{upload_uid}{suffix}"
-    now = now_iso()
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if is_test:
+            _new_teaching_attempt(conn, participant_id, digest)
         row = _existing_upload(conn, participant_id, date_local, digest, is_test)
+        _guard_assignment(conn, participant_id, date_local, is_test, portal_token_id,
+                          resuming=bool(row and row["upload_status"] == "abandoned"))
         if row is None:
-            conn.execute(
-                """INSERT INTO lighting_files(
-                upload_uid,participant_id,date_local,original_filename,stored_path,storage_backend,object_key,
-                file_size_bytes,sha256,uploaded_at_utc,uploaded_by,parser_version,quality,upload_status,is_test
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    upload_uid, participant_id, date_local, filename, object_key, "oss", object_key,
-                    int(size_bytes), digest, now, "participant_portal", PARSER_VERSION, "pending", "pending", int(is_test),
-                ),
-            )
-            row = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (upload_uid,)).fetchone()
-    if row["upload_status"] == "qc":
-        result = _public_upload(row, duplicate=True)
-        result["direct"] = True
-        return result
+            row = _reserve(conn, participant_id, date_local, filename, size_bytes, digest, is_test, "oss", "participant_portal")
+        elif row["file_size_bytes"] != size_bytes:
+            raise ValueError("文件大小与原始登记不符，请核对文件")
+        elif row["upload_status"] == "abandoned":
+            # The previous signed URL may still work. Never reuse its destination.
+            _replace_stage(conn, row, "explicit_retry")
+            row = _upload_row(conn, row["upload_uid"])
+    storage = None
+    if row["upload_status"] != "qc":
+        storage = get_light_storage()
+        row = _check_stage(storage, row, portal_token_id)
+    result = {**_public_upload(row, duplicate=row["upload_status"] == "qc"), "direct": True}
+    if row["upload_status"] == "pending":
+        signed = storage.presign_put(row["object_key"], row["sha256"], settings.oss_upload_url_seconds)
+        result.update(upload_url=signed["url"], upload_headers=signed["headers"], expires_seconds=settings.oss_upload_url_seconds)
+    return result
 
-    storage = get_light_storage()
-    object_ready = False
-    if storage.exists(row["object_key"]):
-        head = storage.head(row["object_key"])
-        object_ready = head.size_bytes == row["file_size_bytes"] and head.sha256 == row["sha256"]
-    if object_ready:
-        with db() as conn:
-            conn.execute("UPDATE lighting_files SET upload_status='uploaded' WHERE upload_uid=?", (row["upload_uid"],))
-        return {"direct": True, "upload_uid": row["upload_uid"], "status": "uploaded", "uploaded": True}
+
+def complete_direct_upload(participant_id: str, upload_uid: str, *, portal_token_id: str | None = None) -> dict:
     with db() as conn:
-        conn.execute("UPDATE lighting_files SET upload_status='pending' WHERE upload_uid=?", (row["upload_uid"],))
-    signed = storage.presign_put(row["object_key"], row["sha256"], settings.oss_upload_url_seconds)
-    return {
-        "direct": True, "upload_uid": row["upload_uid"], "status": "pending", "uploaded": False,
-        "upload_url": signed["url"], "upload_headers": signed["headers"],
-        "expires_seconds": settings.oss_upload_url_seconds,
-    }
-
-
-def complete_direct_upload(participant_id: str, upload_uid: str) -> dict:
-    with db() as conn:
-        row = conn.execute(
-            "SELECT * FROM lighting_files WHERE upload_uid=? AND participant_id=? AND storage_backend='oss'",
-            (upload_uid, participant_id),
-        ).fetchone()
-    if not row:
-        raise ValueError("Lighting upload not found")
+        row = _upload_row(conn, upload_uid)
+        if row["participant_id"] != participant_id or row["storage_backend"] != "oss":
+            raise ValueError("Lighting upload not found")
+        if row["upload_status"] == "qc" and _earlier_teaching(conn, row):
+            raise ValueError("该文件已用于上次教学，请重新录制一段短时记录并上传")
+    if row["upload_status"] == "abandoned":
+        raise ValueError("这次上传已放弃，请重新选择原文件上传")
+    if row["upload_status"] != "qc":
+        storage = get_light_storage()
+        row = _check_stage(storage, row, portal_token_id)
     if row["upload_status"] == "qc":
         return _public_upload(row, duplicate=True)
-    storage = get_light_storage()
-    if not storage.exists(row["object_key"]):
-        raise ValueError("Lighting upload is incomplete")
-    head = storage.head(row["object_key"])
-    if head.size_bytes != row["file_size_bytes"] or head.sha256 != row["sha256"]:
-        raise ValueError("Lighting uploaded object does not match the authorized file")
-    with db() as conn:
-        conn.execute(
-            "UPDATE lighting_files SET upload_status='uploaded',uploaded_at_utc=? WHERE upload_uid=?",
-            (now_iso(), upload_uid),
-        )
-        if row["is_test"]:
-            refresh_subject_ready(conn, participant_id, now_iso())
-    return rerun_qc(upload_uid)
+    if row["upload_status"] != "uploaded":
+        raise ValueError("Lighting 上传未完成或文件不匹配，请重新选择原文件上传")
+    try:
+        path = storage.download_to_temp(row["object_key"])
+    except Exception:
+        with db() as conn:
+            latest = _guard_stage(conn, row, portal_token_id)
+        if latest["upload_status"] == "qc":
+            return _public_upload(latest, duplicate=True)
+        raise
+    try:
+        if path.stat().st_size != row["file_size_bytes"] or file_sha256(path) != row["sha256"]:
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                latest = _guard_stage(conn, row, portal_token_id)
+                if latest["upload_status"] == "qc":
+                    return _public_upload(latest, duplicate=True)
+                if latest["object_key"] == row["object_key"]:
+                    _replace_stage(conn, row, "checksum_mismatch")
+            raise ValueError("Lighting 文件校验失败，请重新选择原文件上传")
+        return _publish(storage, path, participant_id, row["date_local"], row["original_filename"],
+                        row["sha256"], row["uploaded_by"], bool(row["is_test"]),
+                        portal_token_id=portal_token_id, stage=row)
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def rerun_qc(upload_uid: str) -> dict:
     with db() as conn:
-        row = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (upload_uid,)).fetchone()
-    if not row:
-        raise ValueError("Lighting upload not found")
+        row = _upload_row(conn, upload_uid)
+    if row["upload_status"] != "qc":
+        return complete_direct_upload(row["participant_id"], upload_uid)
     storage = get_light_storage()
     if row["storage_backend"] != storage.backend:
         raise ValueError("Lighting storage backend does not match current environment")
-    if row["upload_status"] == "pending" and not storage.exists(row["object_key"]):
-        raise ValueError("Lighting upload is incomplete")
     qc_path = storage.download_to_temp(row["object_key"])
     try:
-        if qc_path.stat().st_size != row["file_size_bytes"] or _sha256_file(qc_path) != row["sha256"]:
+        if qc_path.stat().st_size != row["file_size_bytes"] or file_sha256(qc_path) != row["sha256"]:
             raise ValueError("Lighting canonical raw size or SHA256 does not match its registration")
-        summary = _parse_qc(row["original_filename"], qc_path, row["date_local"])
+        summary = _parse_qc(row["original_filename"], qc_path, row["date_local"], is_test=bool(row["is_test"]))
     finally:
         qc_path.unlink(missing_ok=True)
     with db() as conn:
-        conn.execute(
-            """UPDATE lighting_files SET parser_version=?,records_expected=?,records_total=?,records_valid=?,
-               records_saturated=?,valid_pct=?,quality=?,photopic_mean=?,photopic_median=?,photopic_max=?,
-               melanopic_mean=?,melanopic_median=?,melanopic_max=?,record_start=?,record_end=?,coverage_minutes=?,
-               parse_error=?,upload_status='qc' WHERE upload_uid=?""",
-            (
-                PARSER_VERSION, summary["records_expected"], summary["records_total"], summary["records_valid"],
-                summary["records_saturated"], summary["valid_pct"], summary["quality"], summary["photopic_mean"],
-                summary["photopic_median"], summary["photopic_max"], summary["melanopic_mean"],
-                summary["melanopic_median"], summary["melanopic_max"], summary["record_start"], summary["record_end"],
-                summary["coverage_minutes"], summary["parse_error"], upload_uid,
-            ),
-        )
-        updated = conn.execute("SELECT * FROM lighting_files WHERE upload_uid=?", (upload_uid,)).fetchone()
-        if updated["is_test"]:
-            refresh_subject_ready(conn, updated["participant_id"], now_iso())
+        updated = _write_qc(conn, row, summary, key=row["object_key"], uploaded_at=row["uploaded_at_utc"],
+                            verified_at=row["verified_at_utc"] or now_iso())
     return _public_upload(updated)
 
 
@@ -630,7 +561,7 @@ def filename_conflicts(row: dict) -> bool:
     return False
 
 
-def _quality_rank(row: dict) -> tuple:
+def quality_rank(row: dict) -> tuple:
     return (
         0 if is_eligible(row) else 1,
         1 if row.get("parse_error") == CONTENT_DATE_WARNING or filename_conflicts(row) else 0,
@@ -643,8 +574,11 @@ def _quality_rank(row: dict) -> tuple:
 
 def best_for_date(participant_id: str, date_local: str) -> dict | None:
     with db() as conn:
-        rows = [dict(row) for row in conn.execute("SELECT * FROM lighting_files WHERE participant_id=? AND date_local=? AND is_test=0", (participant_id, date_local))]
-    return min(rows, key=_quality_rank) if rows else None
+        rows = [dict(row) for row in conn.execute(
+            """SELECT * FROM lighting_files WHERE participant_id=? AND date_local=?
+               AND is_test=0 AND upload_status<>'abandoned'""", (participant_id, date_local),
+        )]
+    return min(rows, key=quality_rank) if rows else None
 
 
 def portal_light_state(participant_id: str, date_local: str) -> dict:
@@ -662,10 +596,12 @@ def portal_light_state(participant_id: str, date_local: str) -> dict:
             "uploaded_at_utc": row["uploaded_at_utc"],
             "message": "等待上传完成" if upload_status == "pending" else "等待 QC",
         }
+    eligible = is_eligible(row)
+    review = not eligible and (row["quality"] == "valid" or row["parse_error"] == CONTENT_DATE_WARNING)
     return {
-        "status": "done" if is_eligible(row) else "needs_review" if row["quality"] == "valid" else row["quality"],
+        "status": "done" if eligible else "needs_review" if review else row["quality"],
         "uploaded": True,
-        "quality": row["quality"] if is_eligible(row) or row["quality"] != "valid" else "needs_review",
+        "quality": "needs_review" if review else row["quality"],
         "valid_pct": row["valid_pct"],
         "records_valid": row["records_valid"],
         "records_expected": row["records_expected"],
@@ -689,169 +625,20 @@ def list_uploads(participant_id: str = "", date_local: str = "") -> list[dict]:
         params.append(date_local)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with db() as conn:
-        rows = conn.execute(f"SELECT * FROM lighting_files {where} ORDER BY date_local DESC,participant_id,uploaded_at_utc DESC LIMIT 1000", params)
+        rows = conn.execute(
+            f"""SELECT * FROM lighting_files {where}
+                ORDER BY (upload_status IN ('pending','uploaded')) DESC,
+                         date_local DESC,participant_id,uploaded_at_utc DESC,id DESC LIMIT 1000""", params,
+        )
         return [_public_upload(row) for row in rows]
 
 
-def _date_range(start: date, end: date):
-    current = start
-    while current <= end:
-        yield current
-        current += timedelta(days=1)
-
-
-def _utc_bounds(day: date) -> tuple[str, str]:
-    zone = ZoneInfo(settings.study_timezone)
-    start = datetime.combine(day, time.min, tzinfo=zone).astimezone(timezone.utc)
-    end = (datetime.combine(day, time.min, tzinfo=zone) + timedelta(days=1)).astimezone(timezone.utc)
-    return start.isoformat().replace("+00:00", "Z"), end.isoformat().replace("+00:00", "Z")
-
-
+# Compatibility for older scripts. New callers use acquisition_qc directly.
 def daily_qc_rows() -> list[dict]:
-    now_local = datetime.now(ZoneInfo(settings.study_timezone))
-    today = now_local.date()
-    with db() as conn:
-        subjects = [dict(row) for row in conn.execute("SELECT * FROM study_subjects WHERE status IN ('running','completed') AND start_date<>'' ORDER BY participant_id")]
-        forms = {(row["participant_id"], row["date_local"], row["form_key"]) for row in conn.execute("SELECT participant_id,date_local,form_key FROM questionnaire_responses")}
-        light_rows = [dict(row) for row in conn.execute("SELECT * FROM lighting_files WHERE upload_status='qc' AND is_test=0")]
-    best: dict[tuple[str, str], dict] = {}
-    for row in light_rows:
-        key = (row["participant_id"], row["date_local"])
-        if key not in best or _quality_rank(row) < _quality_rank(best[key]):
-            best[key] = row
-
-    results: list[dict] = []
-    with db() as conn:
-        for subject in subjects:
-            try:
-                start = date.fromisoformat(subject["start_date"])
-            except ValueError:
-                continue
-            end_text = subject["final_end"] or subject["end_date"]
-            try:
-                planned_end = date.fromisoformat(end_text) if end_text else today
-            except ValueError:
-                planned_end = today
-            if subject["status"] == "running":
-                if subject.get("awaiting_final_morning") and subject.get("final_end"):
-                    try:
-                        end = min(date.fromisoformat(subject["final_end"]), today)
-                    except ValueError:
-                        end = today
-                else:
-                    end = today
-            else:
-                end = min(planned_end, today)
-            if end < start:
-                continue
-            for exposure_day in _date_range(start, end):
-                day_text = exposure_day.isoformat()
-                light = best.get((subject["participant_id"], day_text))
-                start_utc, end_utc = _utc_bounds(exposure_day)
-                gps_summary = gps_service.daily_acquisition_summary(
-                    subject["participant_id"], start_utc, end_utc
-                )
-                gps = gps_summary["complete"]
-                evening = (subject["participant_id"], day_text, "evening") in forms
-                morning = (subject["participant_id"], day_text, "morning") in forms
-                issues: list[dict[str, str]] = []
-                due = exposure_day < today - timedelta(days=1) or (
-                    exposure_day == today - timedelta(days=1) and now_local.hour >= settings.qc_day_close_hour
-                )
-                if due:
-                    if not evening:
-                        issues.append({"type": "missing_evening", "label": "当晚问卷"})
-                    if not light:
-                        issues.append({"type": "missing_light", "label": "Lighting未上传"})
-                    elif light["quality"] == "insufficient":
-                        issues.append({"type": "insufficient_light", "label": f"Lighting样本不足（{light['valid_pct']:.1f}%）"})
-                    elif light["quality"] != "valid":
-                        issues.append({"type": "unreadable_light", "label": "Lighting无法解析"})
-                    if light and light["parse_error"] == CONTENT_DATE_WARNING:
-                        issues.append({"type": "wrong_day_light", "label": CONTENT_DATE_WARNING})
-                    if light and filename_conflicts(light):
-                        issues.append({"type": "wrong_assignment_light", "label": "Lighting文件名归属冲突"})
-                    if light and light["coverage_minutes"] is not None and light["coverage_minutes"] < SHORT_COVERAGE_MINUTES:
-                        issues.append({
-                            "type": "short_light_coverage",
-                            "label": f"Lighting记录明显过短（{light['coverage_minutes'] / 60:.1f}h）",
-                        })
-                    if gps_summary["point_count"] == 0:
-                        issues.append({"type": "missing_gps", "label": "GPS"})
-                    elif not gps:
-                        details = [f"{gps_summary['point_count']}点"]
-                        if "long_gap" in gps_summary["issues"]:
-                            details.append(f"最大断档{gps_summary['max_gap_seconds'] / 3600:.1f}h")
-                        issues.append({"type": "insufficient_gps", "label": f"GPS覆盖不足（{'，'.join(details)}）"})
-                    if not morning:
-                        issues.append({"type": "missing_morning", "label": "晨间问卷"})
-                status = "pending" if not due else "missing" if issues else "ok"
-                results.append({
-                    "participant_id": subject["participant_id"], "batch_id": subject["batch_id"],
-                    "date_local": day_text, "morning_date": day_text,
-                    "study_day": (exposure_day - start).days + 1, "status": status,
-                    "evening": evening, "morning": morning, "gps": gps,
-                    "gps_quality": "ok" if gps else "missing" if gps_summary["point_count"] == 0 else "gps_insufficient",
-                    "gps_point_count": gps_summary["point_count"],
-                    "gps_first_recorded_at_utc": gps_summary["first_recorded_at_utc"],
-                    "gps_last_recorded_at_utc": gps_summary["last_recorded_at_utc"],
-                    "gps_max_gap_seconds": gps_summary["max_gap_seconds"],
-                    "gps_coverage_issues": gps_summary["issues"],
-                    "lighting": "missing" if not light else light["quality"],
-                    "light_valid_pct": light["valid_pct"] if light else None,
-                    "light_records_valid": light["records_valid"] if light else None,
-                    "light_records_total": light["records_total"] if light else None,
-                    "light_record_start": light["record_start"] if light else "",
-                    "light_record_end": light["record_end"] if light else "",
-                    "light_coverage_minutes": light["coverage_minutes"] if light else None,
-                    "photopic_mean": light["photopic_mean"] if light else None,
-                    "melanopic_mean": light["melanopic_mean"] if light else None,
-                    "issues": issues, "missing_items": "、".join(item["label"] for item in issues),
-                })
-    return results
+    from app.modules.acquisition_qc.service import daily_qc_rows as compute
+    return compute()
 
 
 def run_daily_qc(operator: str) -> dict:
-    rows = daily_qc_rows()
-    running_ids: set[str]
-    with db() as conn:
-        running_ids = {row["participant_id"] for row in conn.execute("SELECT participant_id FROM study_subjects WHERE status='running'")}
-        expected_incidents: set[str] = set()
-        valid_days: dict[str, int] = {}
-        for row in rows:
-            if row["status"] == "ok":
-                valid_days[row["participant_id"]] = valid_days.get(row["participant_id"], 0) + 1
-            if row["participant_id"] not in running_ids or row["status"] != "missing":
-                continue
-            for item in row["issues"]:
-                uid = f"acq_{row['participant_id']}_{row['date_local']}_{item['type']}"
-                expected_incidents.add(uid)
-                existing = conn.execute("SELECT status FROM incidents WHERE incident_uid=?", (uid,)).fetchone()
-                summary = f"{row['participant_id']} 暴露日 {row['date_local']}：{item['label']}"
-                now = now_iso()
-                if existing:
-                    if existing["status"] != "closed":
-                        conn.execute("UPDATE incidents SET status='open',summary=?,updated_at_utc=? WHERE incident_uid=?", (summary, now, uid))
-                else:
-                    conn.execute(
-                        """INSERT INTO incidents(incident_uid,participant_id,date_local,source,incident_type,severity,status,summary,created_at_utc,updated_at_utc)
-                           VALUES(?,?,?,?,?,'normal','open',?,?,?)""",
-                        (uid, row["participant_id"], row["date_local"], "acquisition_qc", item["type"], summary, now, now),
-                    )
-        auto_open = [row["incident_uid"] for row in conn.execute("SELECT incident_uid FROM incidents WHERE source='acquisition_qc' AND status='open'")]
-        for uid in auto_open:
-            if uid not in expected_incidents:
-                conn.execute("UPDATE incidents SET status='closed',updated_at_utc=? WHERE incident_uid=?", (now_iso(), uid))
-        participant_ids = {row["participant_id"] for row in rows}
-        for participant_id in participant_ids:
-            conn.execute("UPDATE study_subjects SET valid_days=?,updated_at_utc=? WHERE participant_id=?", (valid_days.get(participant_id, 0), now_iso(), participant_id))
-    return {
-        "rows": rows,
-        "summary": {
-            "total": len(rows),
-            "ok": sum(row["status"] == "ok" for row in rows),
-            "missing": sum(row["status"] == "missing" for row in rows),
-            "pending": sum(row["status"] == "pending" for row in rows),
-        },
-        "operator": operator,
-    }
+    from app.modules.acquisition_qc.service import run_daily_qc as run
+    return run(operator)

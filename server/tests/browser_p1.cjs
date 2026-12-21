@@ -1,0 +1,208 @@
+// Run with Playwright available and, optionally, CHROMIUM_PATH pointing to a local browser.
+// No live API, participant data, or external network is used.
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert/strict');
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const web = path.resolve(__dirname, '../app/web');
+const calls = [], errors = [];
+const candidates = [
+  {candidate_uid:'c-blank-1',name:'',phone:'',wechat:'',in_latest_snapshot:1,contact_outcome:'uncontacted'},
+  {candidate_uid:'c-blank-2',name:'',phone:'',wechat:'',in_latest_snapshot:1,contact_outcome:'follow_up'},
+  {candidate_uid:'c-declined',name:'declined',in_latest_snapshot:1,contact_outcome:'declined'},
+];
+const devices = [{pack_id:'D01',status:'returned',current_participant_id:'001',light_serial:'LIGHT-01',ax3_serial:'AX3-01',notes:'原备注'}];
+const subjects = [
+  {participant_id:'001',name:'待结束',status:'running',revision:4,awaiting_final_morning:0,pack_id:'D01',study_day:14,start_date:'2026-09-01',end_date:'2026-09-14'},
+  {participant_id:'002',name:'待结题',status:'running',awaiting_final_morning:1,final_end:'2026-09-14',pack_id:'D02',start_date:'2026-09-01',end_date:'2026-09-14',closeout:{missing:['最终睡前问卷'],pending_uploads:[{date_local:'2026-09-13',upload_uid:'u1'}]}},
+  {participant_id:'003',name:'准备中',status:'scheduled',pack_id:'D03',preparation_started_at_utc:'2026-09-15T01:00:00Z'},
+];
+const qcUrl='/api/v1/web/daily-qc';
+const qcCalls=()=>calls.filter(x=>x.url===qcUrl||x.url===qcUrl+'/run').map(x=>x.method+' '+x.url);
+function qcSnapshot(afterRun){
+  const boundary={type:'first_day_partial',label:'首日请主试核对启动时间'};
+  const rows=[
+    {participant_id:'001',issues:[boundary],light_records_total:afterRun?7033:7011},
+    {participant_id:'002',issues:[boundary,{type:'missing_light',label:'Lighting未上传'}],light_records_total:0},
+    {participant_id:'004',issues:[boundary],light_records_total:afterRun?7044:7022},
+  ].map(row=>({
+    ...row, date_local:'2026-09-01',study_day:1,status:'missing',missing_items:row.issues.map(x=>x.label).join('、'),
+    lighting:row.light_records_total?'valid':'missing',
+    ...(row.light_records_total?{light_record_start:'2026-09-01T08:00:00',light_record_end:'2026-09-02T04:00:00',light_coverage_minutes:1200}:{}),
+  }));
+  return {summary:{total:rows.length,ok:0,missing:rows.length,pending:0},rows:afterRun?rows.reverse():rows};
+}
+const baseState = {study_title:'测试实验',participant_id:'001',study_timezone:'Asia/Shanghai',status:'running',mode:'study',study_day:14,total_days:14,experiment_date_local:'2026-09-14',progress:{percent:0},gps:{status:'live'},forms:[],lighting_tasks:[],field_reminders:{morning_restart:{show:false}},notice:'测试提示'};
+let portalState = {...baseState,mode:'preparation',progress:{percent:100,completed:2,expected:2},lighting_tasks:[{is_test:true,test_passed:true,status:'insufficient',quality:'insufficient',date_local:'2026-09-15',time_scope:{range:'教学测试'},valid_pct:0.01}]};
+let failRefresh = false, losePostResponse = false, questionnairePosts = 0;
+function form(day, history=false){return {key:'morning',version:'formal_v1',task_id:`morning:${day}`,title:'晨间问卷',date_local:day,experiment_date_local:day,calendar_date_local:'2026-09-15',study_day:1,total_days:14,is_makeup:history,is_history:history,completed:false,questions:[],time_scope:{range:day,label:'晨间',explanation:'按所选日期填写'}}}
+
+(async()=>{
+ const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
+ try{
+  const context=await browser.newContext({viewport:{width:1440,height:960}});
+  await context.route('**/*', async route=>{
+   const request=route.request(),u=new URL(request.url()),method=request.method();
+   const body=request.postDataJSON?.() || null;
+   calls.push({url:u.pathname,method,body});
+   const json=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
+   if(u.pathname==='/admin')return route.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(web,'index.html'),'utf8')});
+   if(u.pathname==='/admin/app.js')return route.fulfill({contentType:'application/javascript',body:JSON.parse(fs.readFileSync(path.join(web,'admin_scripts.json'),'utf8')).map(f=>fs.readFileSync(path.join(web,f),'utf8')).join('\n;\n')});
+   if(u.pathname==='/admin/style.css')return route.fulfill({contentType:'text/css',body:fs.readFileSync(path.join(web,'style.css'),'utf8')});
+   if(u.pathname==='/api/v1/web/me')return json({username:'test',role:'pi',date_local:'2026-09-15',csrf_token:'test'});
+   if(u.pathname==='/api/v1/web/dashboard')return json({metrics:{},running:[],incidents:[]});
+   if(u.pathname==='/api/v1/web/candidates')return json(candidates);
+   if(u.pathname.endsWith('/contact'))return json({ok:true});
+   if(u.pathname==='/api/v1/web/devices')return json(method==='GET'?devices:{ok:true});
+   if(u.pathname.endsWith('/flow') || u.pathname.endsWith('/replace-device'))return json({ok:true});
+   if(u.pathname==='/api/v1/web/device-assignments')return json([]);
+   if(u.pathname==='/api/v1/web/subjects')return json(subjects);
+   if(u.pathname===qcUrl&&method==='GET')return json(qcSnapshot(false));
+   if(u.pathname===qcUrl+'/run'&&method==='POST')return json(qcSnapshot(true));
+   if(u.pathname==='/api/v1/web/lighting')return json([]);
+   if(u.pathname.endsWith('/cancel-preparation'))return json({ok:true});
+   if(u.pathname.endsWith('/withdraw'))return json({ok:true,status:'withdrawn'});
+   if(u.pathname==='/api/v1/web/incidents')return json(method==='GET'?[]:{incident_uid:'field-test'});
+   if(u.pathname==='/p/test')return route.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(web,'participant.html'),'utf8')});
+   if(u.pathname==='/api/v1/portal/test'){
+    if(failRefresh){failRefresh=false;return json({detail:'模拟刷新失败'},503)}
+    return json(portalState);
+   }
+   if(u.pathname.endsWith('/questionnaires/morning')){
+    questionnairePosts++;
+    portalState.questionnaire_receipts={['morning:'+body.date_local]:{
+      form_version:body.form_version,client_submitted_at_utc:body.client_submitted_at_utc,
+      submitted_at_utc:'2026-09-15T00:01:00Z',
+    }};
+    portalState.forms=portalState.forms.map(f=>({...f,completed:true}));
+    if(losePostResponse){losePostResponse=false;return route.abort('failed')}
+    failRefresh=true;return json({ok:true});
+   }
+   return route.fulfill({status:404,body:'External resources blocked in offline test'});
+  });
+  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+  await page.goto('http://localhost/admin');
+  await page.click('[data-tab="candidates"]');
+  await page.waitForSelector('[data-edit-candidate="c-blank-2"]');
+  assert.equal(await page.locator('#candidateRows tr').count(),2);
+  const replies=['follow_up','明天联系'];page.on('dialog',dialog=>dialog.accept(replies.shift()||''));
+  await Promise.all([page.waitForResponse('**/c-blank-2/contact'),page.locator('#candidateRows tr').nth(1).getByText('记录联系',{exact:true}).click()]);
+  assert(calls.some(x=>x.url.endsWith('/c-blank-2/contact')));
+  assert(!calls.some(x=>x.url.endsWith('/c-blank-1/contact')));
+  await page.click('[data-tab="devices"]');
+  await page.click('[data-edit-device="D01"]');
+  assert.equal(await page.inputValue('#dLight'),'LIGHT-01');
+  assert.equal(await page.inputValue('#dAx3'),'AX3-01');
+  assert.equal(await page.inputValue('#dStatus'),'returned');
+  await page.fill('#dNotes','故障待修');await page.selectOption('#dStatus','repair');
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/devices')&&r.request().method()==='POST'),page.click('#saveDeviceBtn')]);
+  const saved=calls.find(x=>x.url.endsWith('/devices')&&x.method==='POST').body;
+  assert.deepEqual([saved.light_serial,saved.ax3_serial,saved.status],['LIGHT-01','AX3-01','repair']);
+  await Promise.all([page.waitForResponse('**/devices/D01/flow'),page.click('[data-flow="D01"]')]);
+  assert.deepEqual(calls.find(x=>x.url.endsWith('/devices/D01/flow')).body,{action:'make-available'});
+  await page.evaluate(()=>openCancelPreparation('003'));
+  await page.fill('#cancelPrepReason','延期');await page.click('#cancelPrepSubmit');
+  assert.equal(await page.locator('#cancelPreparationDialog').evaluate(x=>x.open),true);
+  assert(!calls.some(x=>x.url.endsWith('/cancel-preparation')));
+  await page.selectOption('#cancelPrepSent','sent');await page.click('#cancelPrepSubmit');
+  await page.waitForSelector('#cancelPreparationDialog:not([open])',{state:'attached'});
+  assert(calls.find(x=>x.url.endsWith('/cancel-preparation')).body.device_sent===true);
+  await page.click('[data-tab="subjects"]');
+  const active=page.locator('#subjectRows tr[data-participant-id="001"]');
+  await active.waitFor();
+  devices.push({pack_id:'D04',status:'available',revision:8});
+  await page.evaluate(()=>openReplaceDevice('001'));
+  assert.equal(await page.inputValue('#replacePack'),'');
+  await page.selectOption('#replacePack','D04');
+  await page.evaluate(()=>{Object.assign(subjectCache.find(x=>x.participant_id==='001'),{pack_id:'D08',revision:5})});
+  await Promise.all([page.waitForResponse('**/subjects/001/replace-device'),page.click('#replaceDeviceSubmit')]);
+  const replacement = calls.find(x=>x.url.endsWith('/replace-device')).body;
+  assert.deepEqual([replacement.previous_pack_id,replacement.pack_id],['D01','D04']);
+  assert.deepEqual([replacement.expected_revision,replacement.pack_revision],[4,8]);
+  await page.waitForSelector('#replaceDeviceDialog:not([open])',{state:'attached'});
+  for(const action of ['onboarding','edit-subject','end-study']){
+    const button=active.locator('[data-'+action+'="001"]');
+    assert.equal(await button.count(),1);
+    assert(await button.isVisible());
+  }
+  assert.match(await active.locator('.study-progress').innerText(),/Day\s*14/);
+  assert(await page.locator('#subjectRows tr[data-participant-id="003"] [data-skip-preparation-test="003"]').isVisible());
+  assert.equal(await active.locator('[data-skip-preparation-test]').count(),0);
+  await active.locator('[data-end-study]').click();
+  assert.equal(await page.inputValue('#endStudyType'),'normal');
+  assert.equal(await page.inputValue('#endStudyDate'),'2026-09-14');
+  assert.equal(await page.locator('#endStudyDate').isEditable(),false);
+  await page.selectOption('#endStudyType','early');
+  assert(await page.locator('#endStudyDate').isEditable());
+  await page.selectOption('#endStudyType','normal');
+  assert.equal(await page.inputValue('#endStudyDate'),'2026-09-14');
+  assert.equal(await page.locator('#endStudyDate').isEditable(),false);
+  await page.click('[data-close="endStudyDialog"]');
+  await page.click('[data-end-study="002"]');
+  assert.match(await page.locator('#endStudySummary').innerText(),/最终睡前问卷/);
+  assert.match(await page.locator('#endStudySummary').innerText(),/2026-09-13/);
+  await page.selectOption('#endStudyType','force');assert.match(await page.locator('#endStudyHint').innerText(),/不能继续补填/);
+  await page.click('[data-close="endStudyDialog"]');
+  await active.locator('[data-end-study]').click();
+  await page.selectOption('#endStudyType','withdraw');
+  await page.click('#endStudySubmit');
+  await page.fill('#withdrawConfirm','002');
+  assert(await page.locator('#withdrawSubmit').isDisabled());
+  await page.fill('#withdrawConfirm','001');
+  await Promise.all([page.waitForResponse('**/subjects/001/withdraw'),page.click('#withdrawSubmit')]);
+  const stop=calls.find(x=>x.url.endsWith('/withdraw'));
+  assert.deepEqual(stop.body,{confirm_participant_id:'001',expected_revision:4,reason:''});
+  await page.waitForSelector('#withdrawDialog:not([open])',{state:'attached'});
+  await page.click('[data-tab="incidents"]');
+  await page.fill('#iPid','001');
+  await page.fill('#iDate','2026-09-04');
+  await page.fill('#iSummary','设备故障');
+  await page.check('#iHold');
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/incidents')&&r.request().method()==='POST'),page.click('#addIncidentBtn')]);
+  const incident=calls.find(x=>x.url.endsWith('/incidents')&&x.method==='POST');
+  assert.equal(incident.body.hold_contact,true);
+  assert.equal(incident.body.date_local,'2026-09-04');
+  await page.click('[data-tab="qc"]');
+  await page.waitForSelector('[data-qc-contact="002"]');
+  assert.equal(await page.locator('[data-qc-contact]').count(),1);
+  assert.equal(await page.locator('[data-qc-contact]').getAttribute('data-issues'),'Lighting未上传');
+  const qcRow=pid=>page.locator('#qcRows tr').filter({has:page.getByText(pid,{exact:true})});
+  assert.match(await qcRow('001').innerText(),/7011/);
+  assert.match(await qcRow('004').innerText(),/7022/);
+  assert.deepEqual(qcCalls(),['GET '+qcUrl]);
+  await Promise.all([page.waitForResponse('**/daily-qc/run'),page.click('#runQcBtn')]);
+  await page.waitForSelector('#runQcBtn:enabled');
+  assert.deepEqual(qcCalls(),['GET '+qcUrl,'POST '+qcUrl+'/run']);
+  assert.match(await qcRow('001').innerText(),/7033/);
+  assert.match(await qcRow('004').innerText(),/7044/);
+  assert.doesNotMatch(await qcRow('002').innerText(),/7033|7044/);
+  assert.doesNotMatch(await page.locator('#qcRows').innerText(),/7011|7022/);
+
+  await page.setViewportSize({width:390,height:844});await page.goto('http://localhost/p/test');
+  await page.waitForSelector('#home:not(.hidden)');
+  assert.match(await page.locator('#currentTasks').innerText(),/教学测试通过/);
+  assert.match(await page.locator('#currentSummary').innerText(),/本日采集完成/);
+  assert.doesNotMatch(await page.locator('#currentTasks').innerText(),/7200|不足/);
+  portalState={...baseState,forms:[form('2026-09-14'),form('2026-09-01',true)],lighting_tasks:[{status:'missing',date_local:'2026-09-01',is_makeup:true,is_history:true,study_day:1,time_scope:{range:'9月1日'}}]};
+  await page.reload();await page.waitForSelector('#home:not(.hidden)');
+  assert.equal(await page.locator('#historyTasks [data-form]').count(),1);
+  assert.equal(await page.locator('#historyTasks [data-lighting]').count(),1);
+  assert.equal(await page.locator('#historyPanel').evaluate(x=>x.open),false);
+  await page.click('#historySummary');await page.click('#historyTasks [data-form]');
+  assert.match(await page.locator('#formScope').innerText(),/2026-09-01/);
+  await page.click('#backBtn');await page.click('#currentTasks [data-form]');
+  await page.click('#submitBtn');await page.waitForSelector('#home:not(.hidden)');
+  assert.equal(questionnairePosts,1);
+  assert.match(await page.locator('#submissionNotice').innerText(),/已保存/);
+  assert.equal(await page.locator('#currentTasks [data-form]').isDisabled(),true);
+  assert.equal(await page.locator('#morningReminder').isVisible(),false);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  portalState={...baseState,forms:[form('2026-09-14')]};losePostResponse=true;
+  await page.reload();await page.waitForSelector('#home:not(.hidden)');
+  await page.click('#currentTasks [data-form]');await page.click('#submitBtn');await page.waitForSelector('#home:not(.hidden)');
+  assert.match(await page.locator('#submissionNotice').innerText(),/已有提交记录/);
+  assert.equal(questionnairePosts,2);
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({passed:['immediate stop requires matching ID','hold reminders for one exposure day','device return flow','stale replacement retains previous pack','candidate action filter and stable identity','device edit preserves serials and supports repair','cancel requires physical disposition','running controls and prepared subject skip action','normal exposure end locks day 14 on day 15','closeout shows outstanding tasks','first-day boundary excluded from participant reminders','single QC snapshot per operation with correct participant records','short teaching test shown as passed','collapsed dated historical tasks','saved form survives refresh failure','lost submit response verified','mobile width and final-morning reminder'],errors}));
+ }finally{await browser.close()}
+})().catch(error=>{console.error(error);process.exitCode=1});

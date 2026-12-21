@@ -109,7 +109,8 @@ def test_ready_start_and_device_return_flow(monkeypatch):
             assert started.status_code == 200
 
             with dbmod.db() as conn:
-                conn.execute("UPDATE study_subjects SET start_date=? WHERE participant_id='001'", (datetime.now(ZoneInfo(config.settings.study_timezone)).date().isoformat(),))
+                current = datetime.now(ZoneInfo(config.settings.study_timezone)).date().isoformat()
+                conn.execute("UPDATE study_subjects SET start_date=?,end_date=? WHERE participant_id='001'", (current, current))
             assert client.post("/api/v1/web/subjects/001/end-exposure", json={"final_end": datetime.now(ZoneInfo(config.settings.study_timezone)).date().isoformat()}, headers=headers).status_code == 200
             closing = client.get(f"/api/v1/portal/{token}").json()
             assert closing["status"] == "running" and closing["read_only"] is False

@@ -1,6 +1,7 @@
 import os
 import hashlib
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,6 +44,28 @@ def test_oss_presign_pins_actual_content_type_and_metadata():
         "x-oss-meta-sha256": "a" * 64,
     }
     assert storage.public_bucket.call[3]["headers"] == signed["headers"]
+
+
+def test_oss_server_save_attaches_hash_and_reads_object_time(tmp_path):
+    source = tmp_path / "sample.csv"
+    source.write_bytes(b"synthetic spectrum")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    key = "raw/lighting/001/2026-09-10/light_sample.csv"
+
+    class FakeBucket:
+        def put_object_from_file(self, object_key, path, headers):
+            assert object_key == key and path == str(source)
+            assert headers == {"x-oss-meta-sha256": digest}
+            self.headers = headers
+
+        def head_object(self, object_key):
+            assert object_key == key
+            return SimpleNamespace(content_length=source.stat().st_size, headers=self.headers, last_modified=1700000000)
+
+    storage = OSSLightStorage.__new__(OSSLightStorage)
+    storage.bucket = FakeBucket()
+    result = storage.save(source, key)
+    assert result.sha256 == digest and result.modified_at_utc == "2023-11-14T22:13:20Z"
 
 
 @pytest.mark.skipif(os.getenv("RUN_OSS_INTEGRATION") != "1", reason="real OSS integration is opt-in")

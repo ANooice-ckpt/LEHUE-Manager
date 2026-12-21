@@ -166,6 +166,7 @@ def test_ended_exposure_rejects_date_edits_but_allows_notes(monkeypatch, tmp_pat
         assert after[table] == before[table]
     expected = before["study_subjects"][0] | {
         "notes": "collection arranged", "assigned_ra": "ra02", "batch_id": "autumn",
+        "revision": before["study_subjects"][0]["revision"] + 1,
         "updated_at_utc": after["study_subjects"][0]["updated_at_utc"],
     }
     assert after["study_subjects"] == [expected]

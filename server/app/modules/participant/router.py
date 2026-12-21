@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from json import JSONDecodeError
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from starlette.concurrency import run_in_threadpool
 from app.core.owntracks import config_filename
 
 from app.modules.light import service as light_service
@@ -52,14 +54,21 @@ def participant_traccar_config(portal_token: str):
 
 @router.post("/api/v1/portal/{portal_token}/questionnaires/{form_key}")
 async def questionnaire_submit(portal_token: str, form_key: str, request: Request):
-    data = await request.json()
     try:
-        return service.submit_questionnaire(
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("问卷提交格式无效")
+        return await run_in_threadpool(
+            service.submit_questionnaire,
             portal_token,
             form_key,
             data.get("answers") or {},
             str(data.get("date_local") or ""),
+            form_version=str(data.get("form_version") or ""),
+            client_submitted_at_utc=str(data.get("client_submitted_at_utc") or ""),
         )
+    except JSONDecodeError:
+        raise HTTPException(status_code=400, detail="问卷提交格式无效")
     except LookupError:
         raise HTTPException(status_code=404, detail="Invalid or expired participant link")
     except ValueError as exc:
@@ -71,7 +80,7 @@ async def lighting_submit(portal_token: str, date_local: str, filename: str, req
     path = None
     try:
         path = await light_service.request_to_temp(request, filename)
-        return service.submit_lighting_path(portal_token, date_local, filename, path)
+        return await run_in_threadpool(service.submit_lighting_path, portal_token, date_local, filename, path)
     except LookupError:
         raise HTTPException(status_code=404, detail="Invalid or expired participant link")
     except ValueError as exc:
@@ -100,7 +109,8 @@ def participant_owntracks_config(portal_token: str, platform: str):
 async def lighting_direct_prepare(portal_token: str, request: Request):
     data = await request.json()
     try:
-        return service.prepare_lighting_direct(
+        return await run_in_threadpool(
+            service.prepare_lighting_direct,
             portal_token,
             str(data.get("date_local") or ""),
             str(data.get("filename") or ""),

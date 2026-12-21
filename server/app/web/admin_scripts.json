@@ -1,0 +1,12 @@
+[
+  "app.js",
+  "admin_candidates.js",
+  "admin_subjects.js",
+  "admin_devices.js",
+  "admin_gps.js",
+  "admin_qc.js",
+  "admin_incidents.js",
+  "admin_traccar.js",
+  "admin_skip_preparation.js",
+  "admin_init.js"
+]

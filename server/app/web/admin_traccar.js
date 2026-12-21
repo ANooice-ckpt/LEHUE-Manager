@@ -148,13 +148,8 @@
 
   mountTraccarAdminGuide();
 
-  const originalShowOnboarding = window.showOnboarding;
-  if (typeof originalShowOnboarding === 'function') {
-    window.showOnboarding = function (...args) {
-      const result = originalShowOnboarding.apply(this, args);
-      mountTraccarAdminGuide();
-      refreshTraccarLinks();
-      return result;
-    };
-  }
+  document.getElementById('onboardingDialog').addEventListener('credentials-updated', () => {
+    mountTraccarAdminGuide();
+    refreshTraccarLinks();
+  });
 })();

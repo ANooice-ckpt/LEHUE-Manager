@@ -12,7 +12,7 @@ def gps_endpoint() -> str:
     return f"https://{domain}/api/v1/gps/owntracks"
 
 
-def build_config(participant_id: str, password: str, platform: str) -> dict:
+def build_config(participant_id: str, password: str, platform: str, *, endpoint: str | None = None) -> dict:
     platform = platform.lower()
     if platform not in {"ios", "android"}:
         raise ValueError("platform must be ios or android")
@@ -20,7 +20,7 @@ def build_config(participant_id: str, password: str, platform: str) -> dict:
         "_type": "configuration",
         "mode": 3,
         "auth": True,
-        "url": gps_endpoint(),
+        "url": endpoint or gps_endpoint(),
         "username": participant_id,
         "password": password,
         "deviceId": participant_id,

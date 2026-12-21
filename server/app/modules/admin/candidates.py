@@ -1,0 +1,134 @@
+"""Candidate records, S0 imports and assignment of a research ID."""
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+import secrets
+from typing import Any
+
+from app.core import config
+from app.core.audit import audit, now_iso
+from app.core.db import db
+from app.core.identity_db import identity_db
+from app.modules.questionnaire import s0_import
+
+
+SUBJECT_RE = re.compile(r"^\d{3}$")
+CANDIDATE_EDIT_FIELDS = [
+    "name", "phone", "wechat", "source", "sex", "age_group", "identity_type",
+    "work_district", "home_district", "phone_os", "pickup_method", "availability", "notes",
+]
+
+
+def list_candidates():
+    with identity_db() as conn:
+        return [dict(r) for r in conn.execute(
+            """SELECT c.candidate_uid,c.linked_participant_id,c.name,c.phone,c.wechat,c.source,c.sex,c.age_group,
+                      beijing_based,identity_type,education,health_rating,work_schedule,chronotype,activity_mode,
+                      fixed_position_ratio,screen_time_ratio,indoor_daylight,artificial_light_reliance,
+                      outdoor_time,exposure_mechanism,work_district,home_district,commute_mode,
+                      commute_duration,phone_os,willingness,pickup_method,
+                      availability,c.notes,source_seq,s0_source_id,in_latest_snapshot,c.created_at_utc,c.updated_at_utc,
+                      COALESCE(cl.outcome,'uncontacted') contact_outcome,
+                      COALESCE(cl.next_action,'') contact_next_action,
+                      COALESCE(cl.contacted_at_utc,'') last_contacted_at_utc
+               FROM candidates c
+               LEFT JOIN contact_logs cl ON cl.id=(SELECT MAX(id) FROM contact_logs WHERE candidate_uid=c.candidate_uid)
+               ORDER BY in_latest_snapshot DESC, linked_participant_id IS NOT NULL DESC, updated_at_utc DESC"""
+        )]
+
+
+def add_candidate_contact(candidate_uid: str, data: dict[str, Any], operator: str) -> dict:
+    outcome = str(data.get("outcome") or "").strip()
+    allowed = {"uncontacted", "no_answer", "follow_up", "declined", "scheduled"}
+    if outcome not in allowed:
+        raise ValueError("invalid contact outcome")
+    now = now_iso()
+    with identity_db() as conn:
+        candidate = conn.execute("SELECT 1 FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
+        if not candidate:
+            raise ValueError("candidate not found")
+        conn.execute(
+            """INSERT INTO contact_logs(candidate_uid,contacted_at_utc,channel,outcome,next_action,notes,operator_username)
+               VALUES(?,?,?,?,?,?,?)""",
+            (candidate_uid, now, str(data.get("channel") or "").strip(), outcome,
+             str(data.get("next_action") or "").strip(), str(data.get("notes") or "").strip(), operator),
+        )
+    audit(operator, "candidate.contact", "candidate", candidate_uid, {"outcome": outcome})
+    return {"ok": True, "candidate_uid": candidate_uid, "outcome": outcome}
+
+
+def import_s0_file(data: dict[str, Any], operator: str) -> dict:
+    filename = str(data.get("filename") or "").strip()
+    encoded = str(data.get("content_b64") or "")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("S0 文件内容不是有效的 base64") from exc
+    if len(raw) > 20 * 1024 * 1024:
+        raise ValueError("S0 文件超过 20 MB，请确认选择了正确的问卷星累计表")
+    result = s0_import.import_s0(filename, raw, operator, data.get("source_id") or "default")
+    audit(operator, "s0.import", "s0_import", result["import_uid"], {key: result[key] for key in ("total", "imported", "filtered", "duplicate")})
+    return result
+
+
+def add_candidate(data: dict[str, Any], operator: str):
+    uid = data.get("candidate_uid") or f"cand_{secrets.token_hex(6)}"
+    now = now_iso()
+    values = [str(data.get(field) or "").strip() for field in CANDIDATE_EDIT_FIELDS]
+    with identity_db() as conn:
+        conn.execute(
+            f"INSERT INTO candidates(candidate_uid,{','.join(CANDIDATE_EDIT_FIELDS)},created_at_utc,updated_at_utc) VALUES(?{',?'*len(CANDIDATE_EDIT_FIELDS)},?,?)",
+            [uid, *values, now, now],
+        )
+    audit(operator, "candidate.create", "candidate", uid)
+    return uid
+
+
+def update_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
+    now = now_iso()
+    with identity_db() as conn:
+        row = conn.execute("SELECT * FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
+        if not row:
+            raise ValueError("candidate not found")
+        values = [str(data.get(field, row[field]) or "").strip() for field in CANDIDATE_EDIT_FIELDS]
+        assignments = ",".join(f"{field}=?" for field in CANDIDATE_EDIT_FIELDS)
+        conn.execute(
+            f"UPDATE candidates SET {assignments},updated_at_utc=? WHERE candidate_uid=?",
+            [*values, now, candidate_uid],
+        )
+    audit(operator, "candidate.update", "candidate", candidate_uid)
+
+
+def promote_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
+    sid = str(data.get("participant_id") or "").strip()
+    if not SUBJECT_RE.fullmatch(sid):
+        raise ValueError("participant_id must be three digits, e.g. 006")
+    now = now_iso()
+    with db() as conn:
+        conn.execute("ATTACH DATABASE ? AS identity_data", (str(config.settings.identity_db_path),))
+        conn.execute("BEGIN IMMEDIATE")
+        cand = conn.execute("SELECT * FROM identity_data.candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
+        if not cand:
+            raise ValueError("candidate not found")
+        existing_ids = [row["participant_id"] for row in conn.execute(
+            "SELECT participant_id FROM study_subjects WHERE candidate_uid=? ORDER BY participant_id", (candidate_uid,),
+        )]
+        linked_id = cand["linked_participant_id"]
+        if existing_ids or linked_id:
+            bound_ids = sorted(set(existing_ids) | ({linked_id} if linked_id else set()))
+            detail = ""
+            if existing_ids != [linked_id]:
+                detail = f"；请核对绑定：身份库 {linked_id or '无'}，研究库 {', '.join(existing_ids) or '无'}"
+            raise ValueError(f"候选人已绑定被试 {', '.join(bound_ids)}，不能重复赋 ID；请刷新候选列表{detail}")
+        if conn.execute("SELECT 1 FROM study_subjects WHERE participant_id=?", (sid,)).fetchone():
+            raise ValueError("participant_id already exists")
+        conn.execute(
+            """INSERT INTO study_subjects(participant_id,candidate_uid,status,batch_id,expected_start,expected_end,pack_id,assigned_ra,notes,created_at_utc,updated_at_utc)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (sid,candidate_uid,"scheduled",str(data.get("batch_id") or ""),str(data.get("expected_start") or ""),str(data.get("expected_end") or ""),"",str(data.get("assigned_ra") or ""),str(data.get("notes") or ""),now,now),
+        )
+        conn.execute("UPDATE identity_data.candidates SET linked_participant_id=?,updated_at_utc=? WHERE candidate_uid=?", (sid,now,candidate_uid))
+    audit(operator, "candidate.promote", "participant", sid, {"candidate_uid": candidate_uid})
+    return sid

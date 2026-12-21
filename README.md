@@ -1,5 +1,7 @@
 # LEHUE-Manager v0.5.5
 
+现场操作请先看 [临时中断、提前结束与立即退出](docs/10_FIELD_INTERRUPTION_HANDLING.md)。部署、迁移和故障演练见 [采集鲁棒性与恢复验收](docs/09_ROBUSTNESS_AND_RECOVERY.md)。
+
 冻结前生命周期语义：准备阶段由真实 GPS 回传和可解析的 Lighting 测试共同自动触发 Ready；测试文件只验证上传与解析链路，不要求正式全天时长或覆盖量。入组问卷使用外部问卷星，不在 LEHUE Portal 填写。正式开始后 `start_date` 锁定。结束时先固定最后 exposure day 并进入 `awaiting_final_morning`，Portal 继续开放最终晨间、S2 与必要补传，完成后才正式 `completed`。设备始终按 `returning → returned → available` 的物理事实流转。Lighting 正式 raw 通过 Portal 直传私有 OSS；文件名仅作 provenance，归属以 Portal token 与明确任务为主。
 
 **LEHUE = Light Exposure Histories in Urban Environments**
@@ -9,7 +11,7 @@ ECS 首次部署、doctor、真实 smoke test 和可移植 State Bundle 见
 
 LEHUE-Manager 是实验运营与采集状态基础设施。**科研分析不搬云端。** 当前实现三条主线：
 
-1. GPS acquisition：OwnTracks → HTTP/HTTPS → FastAPI → participant authentication → SQLite + append-only JSONL → acquisition QC / CSV export。
+1. GPS acquisition：OwnTracks / Traccar → HTTP/HTTPS → FastAPI → participant authentication → SQLite + append-only JSONL → acquisition QC / CSV export。
 2. Web Admin：PI/RA 登录 → 候选/被试/设备包/异常/账号管理 → GPS 与问卷状态汇入统一运营界面。
 3. Participant Portal：每个被试一个 `/p/<token>` 专属工作入口 → 自动识别身份与 Study Day → 完成每日问卷并查看 GPS 回传状态。
 
@@ -26,11 +28,14 @@ LEHUE-Manager/
 │   │   │   ├── identity_db.py      # 身份/联系/账号 DB
 │   │   │   └── web_security.py
 │   │   ├── modules/
-│   │   │   ├── gps/                # 已实现
+│   │   │   ├── study/              # 实验日程、教学与 Ready
+│   │   │   ├── device/             # 设备分配、交接与归还
+│   │   │   ├── acquisition_qc/     # 跨来源的每日核查与异常跟进
+│   │   │   ├── gps/                # 协议适配、入库、归档补写、覆盖统计
 │   │   │   ├── admin/              # Web Admin
 │   │   │   ├── participant/        # 被试专属入口与任务编排
 │   │   │   ├── questionnaire/      # 可独立调用的正式问卷定义与校验
-│   │   │   └── light/              # Lighting 导入与 acquisition QC
+│   │   │   └── light/              # Lighting 原件、解析和单文件核查
 │   │   └── web/                    # Admin + Participant Portal 页面
 │   ├── scripts/
 │   ├── tests/
@@ -57,13 +62,19 @@ LEHUE-Manager/
 - 两份正式问卷由独立 `questionnaire/forms.py` 模块提供，均在一个移动端页面内完成，不建设复杂问卷设计器。
 - Admin 的被试表与 Dashboard 可看到当前两个任务问卷的完成数。
 - 问卷、Lighting、GPS 和 Daily QC 统一以实验日 `d` 归属：睡前问卷与次日起床后填写的晨间问卷都保存为 `date_local=d`，真实提交时间继续保存在 `submitted_at_utc`；`calendar_date_local` 仅记录实际提交日历日。
-- Portal 显示当前任务和上一目标日缺失任务，不提供任意历史日期输入。`QUESTIONNAIRE_EVENING_CUTOFF_HOUR` 只决定睡前问卷默认目标日。Lighting 全天指向前一天；已明确打开的问卷任务不会因跨午夜、补填或进入收尾阶段改变归属。
+- Portal 显示当前任务和上一目标日缺失任务，更早缺项按明确实验日期列在折叠的“更早待补记录”中，不提供任意日期输入。只补填能够准确回忆的问卷；不确定时联系主试。`QUESTIONNAIRE_EVENING_CUTOFF_HOUR` 只决定睡前问卷默认目标日。Lighting 全天指向前一天；已明确打开的任务不会因跨午夜、补填或进入收尾阶段改变归属。
+- 问卷保存成功后，即使页面状态刷新失败也不会要求重填。相同日期、相同问卷和相同规范化答案的重试返回原提交时间；不同内容仍拒绝覆盖。
 - Lighting 每日统一按次晨流程：先将前一天原始数据保存到手机，再开启当天 20 小时 / 10 秒记录、断开蓝牙并佩戴，随后上传旧文件和填写晨间问卷。上传失败可稍后重试，不阻断新一天采集；睡前只填睡前问卷并按教学要求放置、充电。第 15 天只保存最后一份记录和完成问卷，不再启动新记录。
-- Lighting 仍以 **7200 条**为完整采样基准，至少 **6480 条未饱和有效记录（90%）**才达到样本门槛；显示百分比的四舍五入不改变门槛。测试文件、明确日期/文件名归属冲突及明显短时记录不计入正式完成进度。Acquisition QC 不替代本地 Scientific QC。
+- Lighting 仍以 **7200 条**为完整采样基准，至少 **6480 条未饱和有效记录（90%）**才达到样本门槛；显示百分比的四舍五入不改变门槛。测试文件、明确日期/文件名归属冲突及明显短时记录不计入正式完成进度。PROD 的正式文件还需识别出足量带光谱的不同有效时刻。存量文件未自动重算，详见 [light-v5 说明](docs/09_ROBUSTNESS_AND_RECOVERY.md)。科研分析另做 Scientific QC。
 - 同一被试的相同 Lighting raw 不得完成两个实验日；同日重试复用已有结果。已明确判为错日且记录起始日可核对的 raw 可在正确日重新提交，原错误记录保留且不计完成。正常跨午夜记录仍受支持。
 - 同一候选只能绑定一个 participant ID，旧页面再次赋号会返回已绑定编号。结束曝光前仍可延期；结束曝光后普通编辑锁定实验日期，保留备注、批次和负责 RA 的编辑，不会恢复 GPS 或设备占用。
 - 曝光结束后，最终晨间问卷在最终实验日次日开放，睡前问卷仍可补填。GPS 凭据在收尾期间接收实验期内缓存，结束时刻之后的新记录只确认收件而不入研究库，避免卡住手机上传队列；结题或重置凭据后旧凭据失效。
+- 即使主试尚未点击结束曝光，超过计划结束日期后 Portal 也不再要求启动新 Lighting，最终任务固定在最后实验日；S2 和正式结题仍由主试结束曝光后开启。正常结题检查最终晨间、睡前、S2、合格的最终 Lighting，以及实验期内所有已发起但尚未完成的上传。无法补齐时填写原因强制结题，缺项保留在操作记录中。
+- 准备测试的 GPS 须在本次准备后实际记录并及时回传（允许 1 分钟时钟差、最多 10 分钟传输延迟），单纯收到旧缓存不触发 Ready；已通过的测试不会因时间推移自动过期。Lighting 短时教学上传显示“教学测试通过”，不套用正式日 7200 门槛。
+- 取消准备必须明确设备实际去向；已交付的设备进入待回收。确认收回后可整备为可用，或直接转维修/停用。设备编辑载入已有序列号。换机只登记已发生的交接，补录过去日期须填写实际时间，交接时间与登记时间分别保留。
+- S0 来源 ID 在候选池可核对并提供已有来源候选值；同一人跨来源导入时整份拒绝，避免静默改归来源。人工纠正过的旧联系方式只保留在原始导入证据中，不再用作身份匹配别名。
 - Daily QC 对同一个实验日直接核对 `evening[d] + morning[d] + lighting[d] + gps[d]`；前一实验日到 `QC_DAY_CLOSE_HOUR` 后才产生缺失提醒，补齐后下一次 QC 自动恢复。
+- 若首日 GPS 唯一覆盖问题是启动晚于自然日边界，QC 单独提示主试核对实际启动时间，不生成被试补采提醒；仍不计为完整有效日。首日有效日口径尚待研究方案决定，本轮不改变 GPS 完整日标准或 Lighting 7200 / 6480 阈值。
 - 为容纳晚睡晚起，前一暴露日默认到本地 18:00 才关闭并判缺；两条边界可分别通过 `QUESTIONNAIRE_EVENING_CUTOFF_HOUR` 和 `QC_DAY_CLOSE_HOUR` 调整。
 - 旧数据库可原地升级：仅在首次给旧问卷表增加 `calendar_date_local` 列时迁移旧晨间日期并同步 Study Day。已有该列的数据库不再按“两个日期相等”猜测或自动移动记录；历史可疑记录须保留并人工核对。
 - 系统状态备份自动包含问卷响应。
@@ -96,19 +107,20 @@ Set-ExecutionPolicy -Scope Process Bypass
 ## 安全边界
 
 - `.env`、TEST/PROD 运行库、raw JSONL、GPS、问卷响应和真实联系方式均不得提交 Git；唯一例外是明确标记为纯模拟的 `server/test_seed/`。
-- `/p/<token>` 的 token 本身就是被试端身份凭据：不可猜测、数据库仅存 hash，但收到链接的人可以代表该被试访问工作入口，因此不要转发或公开。
+- `/p/<token>` 的 token 本身就是被试端身份凭据：服务器保存验证用的哈希及供授权主试查看的加密副本。持有链接的人可以代表被试访问工作入口，请勿转发或公开。
 - 公网部署只暴露 Caddy 80/443；FastAPI 8000 不直接开放。
 - 公开 `/health` 只返回最小健康状态 `{"status":"ok"}`；不公开数据数量、存储方式、运行环境、版本或最后接收时间等运营元数据。
 - 当前仍是工程测试版本；正式被试前还需冻结登录/portal 限速策略，启用并验证定时异地备份，完成恢复演练及隐私流程。
 
 ## Lighting raw storage：本地与 OSS
 
-Lighting 原始文件通过 `light/storage.py` 保存。本地 local 模式仍由 FastAPI 流式写入临时文件，canonical 保存成功后首次 QC 直接解析该临时文件；OSS 模式则由浏览器使用短期签名 URL 直传，ECS 只为 QC 下载临时副本。人工重新 QC 同样从 storage 读取 canonical raw。QC 结果写入 `lighting_files`，Daily QC 只查询 SQLite 中已经保存的字段。
+Lighting 由 `light/storage.py` 管理。浏览器只获得 OSS 暂存对象的短时签名。服务器按实际字节和 SHA-256 校验，再把同一份内容写入独立的正式对象，解析结果保存到 `lighting_files`。日核查读取库中结果。重跑单文件核查时会重新读取、校验原件。
 
-对象键固定为：
+新对象键使用以下格式。历史键继续可读。查找文件请使用数据库或状态包中的 `object_key`，不要从 `upload_uid` 推导。
 
 ```text
-raw/lighting/<participant_id>/<date_local>/<upload_uid>.<ext>
+raw/lighting/<participant_id>/<date_local>/pending_<random>.<ext>
+raw/lighting/<participant_id>/<date_local>/light_<random>.<ext>
 ```
 
 Windows 本地 TEST 默认不需要 OSS：
@@ -143,13 +155,13 @@ server\.venv\Scripts\python.exe -m pytest server\tests\test_light_storage.py -q
 
 云端 TEST / PROD 设置 `OSS_CREDENTIAL_MODE=ecs_ram_role`，ECS 绑定 RAM Role 后无需配置 AK/SK；PROD 会拒绝 `access_key` 模式。Lighting 与自动备份共用同一个自动刷新临时凭据 provider。TEST 与 PROD 必须使用不同 bucket、RAM 权限和 SQLite 数据目录。
 
-OSS 模式下 Participant Portal 先登记 `pending` 并取得约 15 分钟有效、只允许写入指定 object key 的 PUT URL；浏览器直接上传 OSS，FastAPI 不接收 40 MB 文件。OSS 到件后记录变为 `uploaded`，ECS 临时下载、校验 size/SHA256 并执行现有 QC，成功后状态为 `qc`。中断后重新选择同一文件会复用原 `upload_uid` 继续处理。本地 `test + local` 仍走原上传接口。
+OSS 模式下 Participant Portal 先登记 `pending` 并取得约 15 分钟有效、只允许写入指定暂存对象的 PUT URL；浏览器直接上传 OSS，FastAPI 不接收 40 MB 文件。OSS 到件后记录变为 `uploaded`，ECS 下载并核对实际大小和 SHA-256，保存独立原件并执行单文件 QC，成功后状态为 `qc`。中断后重新选择同一文件会复用原 `upload_uid` 继续处理。本地 `test + local` 仍走原上传接口。
 
 直传 bucket 需配置 CORS：允许 Participant Portal 的 HTTPS Origin、`PUT` 方法以及 `content-type`、`x-oss-meta-sha256` 请求头。不要使用 `*` Origin 承载正式实验。
 
 ## OwnTracks 冻结参数与 Acquisition QC
 
-统一使用 OwnTracks **Move** 模式，目标采样间隔约 10 秒：Android 设置 Move 10 s；iOS 设置 `locatorInterval=10`、`locatorDisplacement=10`、`adapt=0`、`downgrade=0`。这是目标设置，不要求数据严格每 10 秒一个点；OS 后台调度、卫星定位条件、网络中断和恢复补传都会改变实际间隔。
+统一使用 OwnTracks **Move** 模式，目标采样间隔约 10 秒：Android 设置 Move 10 s；iOS 设置 `locatorInterval=10`、`locatorDisplacement=100`、`adapt=0`、`downgrade=0`。这是目标设置，不要求数据严格每 10 秒一个点；OS 后台调度、卫星定位条件、网络中断和恢复补传都会改变实际间隔。
 
 Admin 点击“开始实验”后会直接显示 Onboarding Card，并即时生成基于该被试现有 credential 的 `.otrc` 文件和 `owntracks:///config` 链接；配置只在当前页面生成，不另存配置文件或版本。较新的 OwnTracks 默认禁用外部配置，需先在应用的高级/安全设置中允许 External Configuration，再打开链接或文件，并由用户确认导入。若手机不支持外部配置，卡片同时保留 HTTP URL、用户名和密码供手工填写。配置内容含 GPS 密码，只能交给对应被试，不要公开或转发。
 
@@ -168,6 +180,8 @@ LEHUE_ENV=test docker compose exec -T api python scripts/backup_to_oss.py
 再由服务器 cron 定期运行 `bash /opt/LEHUE-Manager/scripts/server_backup.sh`。备份桶必须私有，并定期做恢复演练。
 
 在线恢复已禁用（API 返回 409，页面仅保留下载）。恢复使用 `bash scripts/server_snapshot.sh test restore filename.zip` 或 `prod restore filename.zip`：先停止 API 并检查已停止，保留 rollback 后替换状态，成功才重启；失败保持停止。
+
+恢复前先验证待恢复包并验证凭据可解密。当前数据库正常时保留可恢复的 rollback ZIP；若当前库已损坏或当前密钥无法解密旧凭据，改为保留带 `RECOVERY_NOTE.txt` 的原始现场目录，再恢复有效备份。该目录不是 State Bundle，人工恢复仍需原密钥/配置。导出会拒绝密钥不匹配的数据库，避免产生无法恢复的备份；即使 Lighting 使用本地存储，备份桶也不能指向另一环境的 Lighting 桶。详细变更和验证见 [冻结前修复说明](docs/08_PRE_FREEZE_P0.md)。
 
 ## Admin GPS 轨迹诊断
 

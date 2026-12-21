@@ -15,6 +15,8 @@ def _stack(monkeypatch, root: Path, runtime_env: str = "test"):
     monkeypatch.setenv("DATA_ROOT", str(root))
     monkeypatch.setenv("LOAD_TEST_SEED", "false")
     monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", source_key)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY_TEST", source_key)
+    monkeypatch.setenv("LIGHT_STORAGE_BACKEND", "local")
     import app.core.config as config; importlib.reload(config)
     import app.core.db as dbmod; importlib.reload(dbmod)
     import app.core.identity_db as idb; importlib.reload(idb)
@@ -44,8 +46,15 @@ def test_state_bundle_round_trip_rekeys_credentials_and_includes_gps(monkeypatch
     with idb.identity_db() as conn:
         conn.execute("INSERT INTO candidates(candidate_uid,name,created_at_utc,updated_at_utc) VALUES('c1','before','now','now')")
     raw = config.settings.raw_archive_dir / "2026-08-12.jsonl"
-    raw.parent.mkdir(parents=True, exist_ok=True)
-    raw.write_text('{"x":1}\n', encoding="utf-8")
+    # Use a real paired database event and archive line to check byte-for-byte restoration.
+    from datetime import datetime, timezone
+    from app.modules.gps import service as gps
+    timestamp = datetime(2026, 8, 12, 6, tzinfo=timezone.utc)
+    importlib.reload(gps)
+    gps.ingest("001", {"_type": "location", "_id": "test-fix", "lat": 39, "lon": 116,
+                       "tst": timestamp.timestamp()}, None, None, timestamp)
+    original_gps = raw.read_bytes()
+    assert json.loads(original_gps)["payload"]["_id"] == "test-fix"
 
     archive = bundles.create_state_bundle(tmp_path / "portable.zip")
     with zipfile.ZipFile(archive) as bundle_zip:
@@ -63,6 +72,12 @@ def test_state_bundle_round_trip_rekeys_credentials_and_includes_gps(monkeypatch
     raw.write_text("changed\n", encoding="utf-8")
     rollback, manifest = bundles.restore_state_bundle(archive, tmp_path / "rollbacks")
     assert rollback.exists() and manifest["runtime_environment"] == "test"
+    # The current ciphertext used the previous key. Preserve its bytes without
+    # advertising a rollback bundle with a wrong source key.
+    assert rollback.is_dir() and (rollback / "RECOVERY_NOTE.txt").exists()
+    with sqlite3.connect(rollback / "lehue.sqlite3") as conn:
+        old_ciphertext = conn.execute("SELECT secret_ciphertext FROM participants WHERE participant_id='001'").fetchone()[0]
+    assert source_cipher.decrypt(old_ciphertext.encode()) == b"gps-secret"
     with sqlite3.connect(config.settings.identity_db_path) as conn:
         assert conn.execute("SELECT name FROM candidates WHERE candidate_uid='c1'").fetchone()[0] == "before"
     with sqlite3.connect(config.settings.db_path) as conn:
@@ -71,7 +86,7 @@ def test_state_bundle_round_trip_rekeys_credentials_and_includes_gps(monkeypatch
     target_cipher = Fernet(target_key.encode())
     assert target_cipher.decrypt(gps_ciphertext.encode()) == b"gps-secret"
     assert target_cipher.decrypt(portal_ciphertext.encode()) == b"portal-secret"
-    assert raw.read_text(encoding="utf-8") == '{"x":1}\n'
+    assert raw.read_bytes() == original_gps
 
 
 def test_state_bundle_rejects_cross_environment(monkeypatch, tmp_path):

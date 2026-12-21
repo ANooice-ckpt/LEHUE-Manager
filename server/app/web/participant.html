@@ -58,51 +58,409 @@
 <main class="page">
   <section id="loading" class="card"><div class="subtitle">正在接入 LEHUE 研究系统…</div></section>
   <section id="home" class="card hidden">
-    <div class="meta"><span>LEHUE / Research Console</span><span class="status-dot">系统在线</span></div>
+    <div class="meta"><span>LEHUE / Research Console</span><span class="status-dot" id="connectionState">系统在线</span></div>
     <h1 id="studyTitle">光迹计划（北京）</h1><div class="en">Human Light Exposure Study</div>
     <div class="console-time"><div><div id="clockDate" class="clock-date">正在同步实验时间</div><time id="clockTime" class="clock-time">--:--:--</time></div><div class="date-badge"><span>当前实验日</span><strong id="experimentDate">—</strong></div></div>
+    <div id="submissionNotice" class="portal-note" role="status" aria-live="polite"></div>
+    <div id="draftNotice" class="portal-note" role="status" aria-live="polite"></div>
+    <details id="heldDrafts" class="portal-note hidden">
+      <summary>核对本机保留的问卷</summary>
+      <div id="heldAnswers"></div>
+    </details>
+    <button id="retrySync" class="back hidden">重试同步</button>
     <div id="eventStrip" class="event-strip"></div>
     <div class="progress"><div class="progress-row"><strong id="dayText">实验进度</strong><span id="dateText" class="subtitle" style="margin:0"></span></div><div class="track"><div id="progressBar"></div></div></div>
     <div class="welcome"><strong id="welcomeText">欢迎归队</strong></div>
     <div class="task-panel"><div class="panel-head"><h2>本日采集</h2><span id="currentSummary"></span></div><div id="currentTasks" class="tasks"></div></div>
-    <div id="makeupPanel" class="task-panel makeup hidden"><div class="panel-head"><h2>待补采集</h2><span>仅上一实验日</span></div><div id="makeupTasks" class="tasks"></div></div>
-    <div class="special"><div class="special-title">系统提示</div><div id="gpsNotice" class="alert"></div><div id="notice" class="portal-note"></div></div>
+    <div id="makeupPanel" class="task-panel makeup hidden"><div class="panel-head"><h2>待补采集</h2><span>上一实验日</span></div><div id="makeupTasks" class="tasks"></div></div>
+    <details id="historyPanel" class="task-panel makeup hidden"><summary id="historySummary">更早待补记录</summary><p class="portal-note">按日期核对原始文件；只补填能够准确回忆的问卷，不确定时联系主试。</p><div id="historyTasks" class="tasks"></div></details><div class="special"><div class="special-title">系统提示</div><div id="gpsNotice" class="alert"></div><div id="notice" class="portal-note"></div></div>
     <div class="more-grid"><button id="studyEntry" class="more-entry"><span class="entry-arrow">›</span><strong>实验信息与帮助</strong></button></div>
   </section>
-  <section id="formView" class="card hidden"><div class="form-head"><div><div class="meta">Daily Questionnaire</div><h1 id="formTitle" style="font-size:24px"></h1><p class="subtitle" id="formDesc"></p></div><button id="backBtn" class="back">返回</button></div><div id="formScope" class="time-scope"></div><div id="questions"></div><div id="formError" class="error"></div><button id="submitBtn" class="submit">提交本次记录</button></section>
+  <section id="formView" class="card hidden"><div class="form-head"><div><div class="meta">Daily Questionnaire</div><h1 id="formTitle" style="font-size:24px"></h1><p class="subtitle" id="formDesc"></p></div><button id="backBtn" class="back">返回</button></div><div id="formScope" class="time-scope"></div><div id="formDraftNotice" class="portal-note" role="status"></div><div id="questions"></div><div id="formError" class="error"></div><button id="submitBtn" class="submit">提交本次记录</button></section>
   <section id="lightView" class="card hidden"><div class="form-head"><div><div class="meta">Lighting Data</div><h1 style="font-size:24px">上传光照记录</h1><p class="subtitle">选择设备导出的原始 CSV、XLSX 或 TXT 文件。选择对应实验日的原始文件；文件名若包含被试编号和实验日期，必须与任务一致。</p></div><button id="lightBackBtn" class="back">返回</button></div><div id="lightScope" class="time-scope"></div><div class="upload-fields"><label>实验日<strong id="lightDateText"></strong><input id="lightDate" type="hidden"></label><label>Lighting 原始文件<input id="lightFile" type="file" accept=".csv,.xlsx,.txt"></label></div><div id="lightError" class="error"></div><button id="lightSubmitBtn" class="submit">上传并检查</button></section>
   <p class="footer">数据持续汇入 LEHUE 研究系统 · 如有异常请联系研究团队</p>
 </main>
-<dialog id="studyDialog"><div class="dialog-body"><div class="dialog-head"><div><div class="meta">My Study</div><h2>我的实验 / 帮助与设置</h2></div><button class="dialog-close" data-close-dialog="studyDialog">×</button></div><div id="studyFacts" class="cohort-stats"></div><div id="studyHelp"></div></div></dialog>
+<dialog id="studyDialog"><div class="dialog-body"><div class="dialog-head"><div><div class="meta">My Study</div><h2>我的实验 / 帮助与设置</h2></div><button class="dialog-close" data-close-dialog="studyDialog">×</button></div><div id="studyFacts" class="cohort-stats"></div><div id="studyHelp"></div>
+<p class="portal-note">设备出故障、需要暂停或想退出时，请联系主试说明情况。不要补造漏记的数据。关闭网页不会停止手机定位，退出时请同时停止定位应用的记录和上传。</p></div></dialog>
 <script>
 const token=decodeURIComponent(location.pathname.split('/').pop()||'');let state=null,currentForm=null,currentLighting=null;
 const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});let data={};try{data=await r.json()}catch{}if(!r.ok)throw new Error(data.detail||`HTTP ${r.status}`);return data}
+async function api(url,opts={}){
+  const r=await fetch(url,{cache:'no-store',...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});
+  let data;
+  try{data=await r.json()}catch{if(r.ok)throw new Error('服务响应不完整，正在核对提交状态')}
+  if(!r.ok)throw Object.assign(new Error(data?.detail||`HTTP ${r.status}`),{status:r.status});
+  return data;
+}
 function gpsText(g){if(state?.mode==='closing')return ['曝光已结束','请先完成 GPS 缓存补传，再关闭定位应用，无需开启新记录。','收尾'];if(g.status==='live')return ['回传正常','最近数据已收到','正常'];if(g.status==='backfilling')return ['正在补传','正在接收断网期间的记录','补传中'];if(g.status==='stale')return ['回传延迟','请确认 OwnTracks 正常运行','需留意'];if(g.status==='offline')return ['较久未回传','请检查手机定位与 OwnTracks','需检查'];return ['尚无记录','首次定位后会自动更新','等待中']}
-function showHome(){currentForm=null;currentLighting=null;$('formView').classList.add('hidden');$('lightView').classList.add('hidden');$('home').classList.remove('hidden')}
-function lightText(x){if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
+function showHome(){
+  currentForm=null;
+  currentLighting=null;
+  $('questions').replaceChildren();
+  $('lightFile').value='';
+  $('formView').classList.add('hidden');
+  $('lightView').classList.add('hidden');
+  $('home').classList.remove('hidden');
+}
+function lightText(x){if(x.is_test&&x.test_passed)return ['教学测试通过 · 已收到可解析文件','done','✓'];if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
 function formTask(f){const enabled=state.status==='running'&&!f.completed&&(f.study_day>0||f.key==='s2'),label=f.key==='morning'?'晨间问卷':f.key==='evening'?'睡前问卷':f.title,kind=!enabled?'disabled':f.is_makeup?'makeup':'primary',code=f.key==='morning'?'晨':f.key==='evening'?'晚':f.key.toUpperCase();return `<button class="task ${f.completed?'done':kind}" data-form="${esc(f.task_id)}" ${enabled?'':'disabled'}><span class="code">${code}</span><span><div class="name">${esc(label)}</div><div class="desc">${f.completed?'已完成 · ':''}${esc(f.time_scope.range)}${f.study_day?` · ${esc(f.experiment_date_local)} · Day ${f.study_day}`:''}</div></span><span class="right">${f.completed?'✓':'›'}</span></button>`}
 function lightTask(x){const enabled=state.status==='running',[text,style,right]=lightText(x),kind=!enabled?'disabled':x.is_makeup?'makeup':style||'primary';return `<button class="task ${kind}" data-lighting="${esc(x.date_local)}" ${enabled?'':'disabled'}><span class="code">光</span><span><div class="name">Lighting 上传</div><div class="desc">${esc(text)} · ${esc(x.date_local)}${x.study_day?` · Day ${x.study_day}`:''}</div></span><span class="right">${right}</span></button>`}
 function updateClock(){if(!state)return;const now=new Date(),zone=state.study_timezone||'Asia/Shanghai';$('clockDate').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'long',day:'numeric',weekday:'long'}).format(now);$('clockTime').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(now)}
 function openStudy(){const s=state.study||{},g=gpsText(state.gps),recommended=state.owntracks?.recommended_platform||'',config=state.owntracks?.available?`<div class="special"><strong>OwnTracks 配置下载</strong><div class="portal-note">请选择当前手机平台；两份配置使用同一个被试身份和 GPS 密码。</div><div class="config-downloads"><a class="submit ${recommended==='ios'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/ios" download>iOS 配置${recommended==='ios'?' · 推荐':''}</a><a class="submit ${recommended==='android'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/android" download>Android 配置${recommended==='android'?' · 推荐':''}</a></div></div>`:'';$('studyFacts').innerHTML=`<div class="cohort-stat"><strong>Day ${state.study_day||'—'} / ${state.total_days||'—'}</strong><span>${esc(s.start_date||'—')} → ${esc(s.end_date||'—')}</span></div><div class="cohort-stat"><strong>${esc(s.pack_id||'未登记')}</strong><span>设备包</span></div><div class="cohort-stat"><strong>${esc(g[2])}</strong><span>GPS · ${esc(g[1])}</span></div>`;$('studyHelp').innerHTML=config+`<details class="tutorial"><summary>GPS 使用教程</summary><div><strong>iOS</strong><ol><li>安装 OwnTracks，并允许“始终”定位、精确位置和后台定位。</li><li>如应用要求，先允许 External Configuration，再下载并导入 iOS 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol><strong>Android</strong><ol><li>安装 OwnTracks，并允许持续定位和后台运行。</li><li>关闭针对 OwnTracks 的激进省电或后台限制。</li><li>如应用要求，允许 External Configuration，再下载并导入 Android 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol></div></details><details class="tutorial"><summary>Lighting 使用 / 记录教程</summary><div><ol><li>每天起床后连接设备，先将前一天完整原始数据保存到手机，确认保存完成。</li><li>开启当天记录：Lighting Mode（Recorder），当前时间、20 小时、10 秒间隔；开始后断开蓝牙并正确佩戴。最后一日次晨只保存，不再开启新记录。</li><li>随后上传刚保存的文件并填写晨间问卷。上传失败保留文件、稍后重试，不要因此停止当天采集。</li><li>睡前填写睡前问卷，按教学要求放置并充电，不在当晚提前保存或结束记录。</li></ol><p>Portal 显示的是采集和上传状态；短时网络问题不等同于数据无效，可稍后补传。</p></div></details>`+(state.help||[]).map(x=>`<div class="special" style="margin-top:12px"><strong>${esc(x.title)}</strong><div class="portal-note">${esc(x.text)}</div></div>`).join('');$('studyDialog').showModal()}
-function render(){$('loading').classList.add('hidden');$('home').classList.remove('hidden');$('studyTitle').textContent=state.study_title;const d=state.study_day,total=state.total_days,p=state.progress||{};$('experimentDate').textContent=state.experiment_date_local;$('dateText').textContent=`${p.percent||0}% · ${p.completed||0}/${p.expected||0} 项`;$('dayText').textContent=d>0?`Day ${d} / ${total}`:'研究尚未开始';$('progressBar').style.width=`${Math.max(0,Math.min(100,p.percent||0))}%`;$('welcomeText').textContent=state.read_only?`实验已完成 · ${state.participant_id}`:`被试 ${state.participant_id}`;const forms=state.forms||[],lights=state.lighting_tasks||[state.lighting],currentForms=forms.filter(x=>!x.is_makeup),makeupForms=forms.filter(x=>x.is_makeup),currentLights=lights.filter(x=>!x.is_makeup),makeupLights=lights.filter(x=>x.is_makeup),currentHtml=[...currentForms.map(formTask),...currentLights.map(lightTask)],makeupHtml=[...makeupForms.map(formTask),...makeupLights.map(lightTask)],remaining=currentForms.filter(x=>!x.completed).length+currentLights.filter(x=>x.quality!=='valid').length;$('currentTasks').innerHTML=currentHtml.join('');$('makeupTasks').innerHTML=makeupHtml.join('');$('makeupPanel').classList.toggle('hidden',!makeupHtml.length);$('currentSummary').textContent=state.read_only?'只读':remaining?`${remaining} 项待完成`:'本日采集完成';const [gpsTitle,gpsDetail,gpsState]=gpsText(state.gps),gpsOk=state.gps.status==='live'||state.gps.status==='backfilling';$('eventStrip').innerHTML=state.read_only?'<span class="event-pill ok">实验已完成 · 只读</span>':`<span class="event-pill ${remaining?'':'ok'}">${remaining?`本日待办 ${remaining}`:'本日记录完成'}</span>${makeupHtml.length?`<span class="event-pill warn">待补 ${makeupHtml.length}</span>`:''}<span class="event-pill ${gpsOk?'ok':'warn'}">GPS ${gpsState}</span>`;$('gpsNotice').innerHTML=`<span class="alert-icon">GPS</span><span><strong>${gpsTitle}</strong><span>${gpsDetail}</span></span><span class="alert-state">${gpsState}</span>`;$('notice').textContent=state.notice;updateClock();document.querySelectorAll('[data-form]').forEach(b=>b.addEventListener('click',()=>openForm(b.dataset.form)));document.querySelectorAll('[data-lighting]').forEach(b=>b.addEventListener('click',()=>openLighting(b.dataset.lighting)))}
+function render(){
+  $('loading').classList.add('hidden');
+  $('home').classList.remove('hidden');
+  $('studyTitle').textContent=state.study_title;
+  const d=state.study_day,total=state.total_days,p=state.progress||{};
+  $('experimentDate').textContent=state.experiment_date_local||'—';
+  $('dateText').textContent=(p.percent||0)+'% · '+(p.completed||0)+'/'+(p.expected||0)+' 项';
+  $('dayText').textContent=state.mode==='preparation'?'教学准备':d>0?'Day '+d+' / '+total:'研究尚未开始';
+  $('progressBar').style.width=Math.max(0,Math.min(100,p.percent||0))+'%';
+  $('welcomeText').textContent=(state.read_only?'实验已完成 · ':'被试 ')+state.participant_id;
+  const forms=state.forms||[],lights=state.lighting_tasks||[];
+  const currentForms=forms.filter(x=>!x.is_makeup),currentLights=lights.filter(x=>!x.is_makeup);
+  const currentHtml=[...currentForms.map(formTask),...currentLights.map(lightTask)];
+  const makeupHtml=[...forms.filter(x=>x.is_makeup&&!x.is_history).map(formTask),...lights.filter(x=>x.is_makeup&&!x.is_history).map(lightTask)];
+  const historyHtml=[...forms.filter(x=>x.is_history).map(formTask),...lights.filter(x=>x.is_history).map(lightTask)];
+  const remaining=currentForms.filter(x=>!x.completed).length+currentLights.filter(x=>!(x.is_test?x.test_passed:x.status==='done')).length;
+  const waiting=!currentHtml.length&&!state.read_only;
+  $('currentTasks').innerHTML=currentHtml.join('');
+  $('historyTasks').innerHTML=historyHtml.join('');
+  $('historyPanel').classList.toggle('hidden',!historyHtml.length);
+  $('historySummary').textContent='更早待补记录 · '+historyHtml.length+' 项';
+  $('makeupTasks').innerHTML=makeupHtml.join('');
+  $('makeupPanel').classList.toggle('hidden',!makeupHtml.length);
+  $('currentSummary').textContent=state.read_only?'只读':waiting?(d?'请按提示开始记录，稍后填写睡前问卷':'暂无开放任务'):remaining?remaining+' 项待完成':'本日采集完成';
+  const [gpsTitle,gpsDetail,gpsState]=gpsText(state.gps),gpsOk=['live','backfilling'].includes(state.gps.status);
+  const taskLabel=waiting?'暂无开放任务':remaining?'本日待办 '+remaining:'本日记录完成';
+  const missed=makeupHtml.length+historyHtml.length;
+  $('eventStrip').innerHTML=state.read_only?'<span class="event-pill ok">实验已完成 · 只读</span>':
+    '<span class="event-pill '+(remaining||waiting?'':'ok')+'">'+taskLabel+'</span>'+
+    (missed?'<span class="event-pill warn">待补 '+missed+'</span>':'')+
+    '<span class="event-pill '+(gpsOk?'ok':'warn')+'">GPS '+gpsState+'</span>';
+  $('gpsNotice').innerHTML='<span class="alert-icon">GPS</span><span><strong>'+gpsTitle+'</strong><span>'+gpsDetail+'</span></span><span class="alert-state">'+gpsState+'</span>';
+  $('notice').textContent=state.notice;
+  updateClock();
+  document.querySelectorAll('[data-form]').forEach(b=>b.addEventListener('click',()=>openForm(b.dataset.form)));
+  document.querySelectorAll('[data-lighting]').forEach(b=>b.addEventListener('click',()=>openLighting(b.dataset.lighting)));
+  renderReminders();
+  showDraftStatus();
+}
   function questionTitle(q){return `<div class="q-title">${q.required?'<span class="required">*</span>':''}${q.source_number?`${q.source_number}. `:''}${esc(q.label)}</div>`}
   function renderOptions(q,type){return `<div class="options">${q.options.map(o=>`<label class="option"><input type="${type}" name="q_${esc(q.key)}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}</div>`}
   function renderQuestion(q){const title=questionTitle(q);if(q.type==='scale'){const values=Array.from({length:q.max-q.min+1},(_,i)=>q.min+i);return `<div class="q">${title}<div class="scale-ends"><span>${esc(q.low||q.min)}</span><span>${esc(q.high||q.max)}</span></div><div class="scale-options">${values.map(value=>`<label class="scale-option"><input type="radio" name="q_${esc(q.key)}" value="${value}"><span>${value}</span></label>`).join('')}</div></div>`}if(q.type==='time')return `<div class="q">${title}<input data-answer="${esc(q.key)}" type="time"></div>`;if(q.type==='number')return `<div class="q">${title}<input data-answer="${esc(q.key)}" type="number" min="${q.min}" max="${q.max}" step="${q.step||1}" placeholder="${esc(q.unit||'')}"></div>`;if(q.type==='choice')return `<div class="q">${title}${renderOptions(q,'radio')}</div>`;if(q.type==='multichoice')return `<div class="q" data-multichoice="${esc(q.key)}">${title}${renderOptions(q,'checkbox')}</div>`;if(q.type==='matrix')return `<div class="q">${title}<div class="matrix">${q.rows.map(row=>`<div class="matrix-row"><div class="matrix-label">${esc(row.label)}</div><div class="matrix-options">${q.options.map(o=>`<label class="option"><input type="radio" name="q_${esc(q.key)}_${esc(row.key)}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}</div></div>`).join('')}</div></div>`;return `<div class="q">${title}<textarea data-answer="${esc(q.key)}" placeholder="${esc(q.placeholder||'')}"></textarea></div>`}
-  function openForm(taskId){const f=state.forms.find(x=>x.task_id===taskId);if(!f||f.completed)return;currentForm=f;$('home').classList.add('hidden');$('formView').classList.remove('hidden');$('formTitle').textContent=f.title;$('formDesc').textContent=f.description;$('formScope').innerHTML=`<div class="scope-dates"><div class="scope-date"><label>实验日</label><strong>${esc(f.experiment_date_local)} · Day ${f.study_day}</strong><small>问卷、Lighting、GPS 与 Daily QC 的统一归属日期</small></div><div class="scope-date"><label>提交日历日</label><strong>${esc(f.calendar_date_local)}</strong><small>仅用于追溯实际填写日期</small></div></div><strong>${esc(f.time_scope.label)} · ${esc(f.time_scope.range)}</strong><span>${esc(f.time_scope.explanation)}</span>`;$('formError').textContent='';$('questions').innerHTML=f.questions.map(renderQuestion).join('');document.querySelectorAll('[data-multichoice]').forEach(group=>group.addEventListener('change',event=>{if(event.target.value==='none'&&event.target.checked)group.querySelectorAll('input:not([value=none])').forEach(x=>x.checked=false);if(event.target.value!=='none'&&event.target.checked){const none=group.querySelector('input[value=none]');if(none)none.checked=false}}));scrollTo({top:0,behavior:'smooth'})}
+  function openForm(taskId){const f=state.forms.find(x=>x.task_id===taskId);if(!f||f.completed)return;currentForm=f;$('home').classList.add('hidden');$('formView').classList.remove('hidden');$('formTitle').textContent=f.title;$('formDesc').textContent=f.description;$('formScope').innerHTML=`<div class="scope-dates"><div class="scope-date"><label>实验日</label><strong>${esc(f.experiment_date_local)} · Day ${f.study_day}</strong><small>问卷、Lighting、GPS 与 Daily QC 的统一归属日期</small></div><div class="scope-date"><label>当前日历日</label><strong>${esc(f.calendar_date_local)}</strong><small>以服务器实际接收日期为准</small></div></div><strong>${esc(f.time_scope.label)} · ${esc(f.time_scope.range)}</strong><span>${esc(f.time_scope.explanation)}</span>`;$('formError').textContent='';$('questions').innerHTML=f.questions.map(renderQuestion).join('');document.querySelectorAll('[data-multichoice]').forEach(group=>group.addEventListener('change',event=>{if(event.target.value==='none'&&event.target.checked)group.querySelectorAll('input:not([value=none])').forEach(x=>x.checked=false);if(event.target.value!=='none'&&event.target.checked){const none=group.querySelector('input[value=none]');if(none)none.checked=false}}));restoreDraft(f);scrollTo({top:0,behavior:'smooth'})}
   function collectAnswers(){const answers={};for(const q of currentForm.questions){if(['number','time','text'].includes(q.type)){answers[q.key]=document.querySelector(`[data-answer="${q.key}"]`)?.value??''}else if(['choice','scale'].includes(q.type)){answers[q.key]=document.querySelector(`input[name="q_${q.key}"]:checked`)?.value??''}else if(q.type==='multichoice'){answers[q.key]=[...document.querySelectorAll(`input[name="q_${q.key}"]:checked`)].map(x=>x.value)}else if(q.type==='matrix'){answers[q.key]=Object.fromEntries(q.rows.map(row=>[row.key,document.querySelector(`input[name="q_${q.key}_${row.key}"]:checked`)?.value??'']))}}return answers}
-  async function submitForm(){if(!currentForm)return;const answers=collectAnswers();$('submitBtn').disabled=true;$('formError').textContent='';try{await api(`/api/v1/portal/${encodeURIComponent(token)}/questionnaires/${encodeURIComponent(currentForm.key)}`,{method:'POST',body:JSON.stringify({answers,date_local:currentForm.date_local})});state=await api(`/api/v1/portal/${encodeURIComponent(token)}`);render();showHome()}catch(e){$('formError').textContent=e.message;$('formError').scrollIntoView({behavior:'smooth',block:'center'})}finally{$('submitBtn').disabled=false}}
+// Store only questionnaire drafts and explicit submit attempts. A different
+// portal link cannot decrypt a prior link's records, even on the same phone.
+const portalBase='/api/v1/portal/'+encodeURIComponent(token);
+const draftPrefix='lehue:form:v1:', draftTTL=48*3600*1000;
+const drafts=new Map(), savedCiphertext=new Map();
+let storageKey=null, storageScope='', storageWarning='', syncing=false;
+const bytes=text=>new TextEncoder().encode(text);
+const encodeBytes=value=>btoa(Array.from(new Uint8Array(value),c=>String.fromCharCode(c)).join(''));
+const decodeBytes=value=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
+const storageUnavailable='此浏览器无法加密暂存，请保持页面打开，联网后确认提交。';
+
+async function loadDrafts(){
+  const owner=state.participant_id;
+  try{
+    const digest=async label=>crypto.subtle.digest('SHA-256',bytes(label+'|'+owner+'|'+token));
+    storageScope=draftPrefix+encodeBytes(await digest('scope'))+':';
+    storageKey=await crypto.subtle.importKey('raw',await digest('key'),'AES-GCM',false,['encrypt','decrypt']);
+    for(const name of Object.keys(localStorage).filter(k=>k.startsWith(draftPrefix))){
+      try{
+        const item=JSON.parse(localStorage.getItem(name));
+        if(!item||!(item.expires>Date.now())){localStorage.removeItem(name);continue}
+        if(!name.startsWith(storageScope))continue;
+        const data=await crypto.subtle.decrypt(
+          {name:'AES-GCM',iv:decodeBytes(item.iv),additionalData:bytes(name)},storageKey,decodeBytes(item.data));
+        const draft=JSON.parse(new TextDecoder().decode(data));
+        if(draft.owner===owner&&name===storageScope+draft.taskId&&draft.expires>Date.now()){
+          drafts.set(draft.taskId,draft);
+          savedCiphertext.set(draft.taskId,item.data);
+        }
+      }catch{storageWarning='有一份本机暂存无法读取，请核对已交记录并联系主试。'}
+    }
+  }catch{storageWarning=storageUnavailable}
+}
+
+function forgetDraft(id){
+  drafts.delete(id);
+  // Another tab may have replaced an expired or superseded draft.
+  try{
+    const name=storageScope+id;
+    if(storageScope&&JSON.parse(localStorage.getItem(name))?.data===savedCiphertext.get(id)){
+      localStorage.removeItem(name);
+    }
+  }catch{storageWarning=storageUnavailable}
+  savedCiphertext.delete(id);
+}
+
+function taskMatches(draft,task){
+  return task&&draft.owner===state.participant_id&&draft.taskId===task.task_id&&
+    task.key===draft.key&&task.date_local===draft.day&&task.version===draft.version;
+}
+
+function hasReceipt(snapshot,id){
+  return Boolean(snapshot.questionnaire_receipts?.[id]||snapshot.forms?.some(t=>t.task_id===id&&t.completed));
+}
+
+function matchesAttempt(draft){
+  const receipt=state.questionnaire_receipts?.[draft.taskId];
+  return !!draft.sentAt&&!draft.conflict&&receipt?.form_version===draft.version&&
+    Date.parse(receipt?.client_submitted_at_utc)===Date.parse(draft.sentAt);
+}
+
+function canSync(draft){
+  return !draft.conflict&&!state.read_only&&state.status==='running'&&draft.expires>Date.now()&&
+    !hasReceipt(state,draft.taskId)&&state.forms?.some(t=>taskMatches(draft,t));
+}
+
+function reconcileDrafts(){
+  let confirmed=0;
+  for(const [id,draft] of drafts){
+    if(matchesAttempt(draft)){confirmed++;forgetDraft(id)}
+    else if(draft.expires<=Date.now())forgetDraft(id);
+  }
+  if(confirmed)$('submissionNotice').textContent='待同步问卷已有提交记录，已保留。';
+}
+
+function showDraftStatus(){
+  const active=[...drafts.values()].filter(canSync);
+  const pending=active.filter(d=>d.sentAt).length;
+  const held=[...drafts.values()].filter(d=>!canSync(d));
+  const notices=[storageWarning];
+  if(pending)notices.push(pending+' 份问卷待同步，尚未确认入库。恢复网络后请用原入口打开核对。');
+  if(active.length>pending)notices.push((active.length-pending)+' 份本机草稿，请打开相应问卷继续填写。');
+  if(held.some(d=>hasReceipt(state,d.taskId)||d.conflict)){
+    notices.push('已有提交记录，无法确认与本机答案一致。已暂停同步，请核对并联系主试。');
+  }else if(held.length)notices.push('部分任务已关闭或版本变更，暂停同步，请联系主试。');
+  $('heldDrafts').classList.toggle('hidden',!held.length);
+  $('heldAnswers').replaceChildren();
+  for(const draft of held){
+    const copy=document.createElement('p');
+    const title={morning:'晨间问卷',evening:'睡前问卷',s2:'S2'}[draft.key];
+    const fields=Object.entries(draft.answers).map(([key,value])=>
+      key+' · '+(typeof value==='object'?JSON.stringify(value):value));
+    copy.style.whiteSpace='pre-wrap';
+    copy.style.overflowWrap='anywhere';
+    copy.textContent=[draft.day+' · '+title+' · '+(draft.version||''),...fields].join('\n');
+    $('heldAnswers').append(copy);
+  }
+  if(drafts.size&&storageKey&&!storageWarning)notices.push('本机暂存保留 48 小时。');
+  $('draftNotice').textContent=notices.filter(Boolean).join(' ');
+  $('retrySync').classList.toggle('hidden',!pending||!!state.read_only);
+  document.querySelectorAll('[data-form]').forEach(button=>{
+    const draft=drafts.get(button.dataset.form);
+    if(draft)button.querySelector('.right').textContent=!canSync(draft)?'需核对':draft.sentAt?'待同步':'草稿';
+  });
+}
+
+async function storeDraft(draft){
+  drafts.set(draft.taskId,draft);
+  if(!storageKey)return;
+  try{
+    const name=storageScope+draft.taskId, iv=crypto.getRandomValues(new Uint8Array(12));
+    const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:bytes(name)},storageKey,bytes(JSON.stringify(draft)));
+    // A later edit or a server receipt may already have superseded this write.
+    if(drafts.get(draft.taskId)!==draft)return;
+    const other=JSON.parse(localStorage.getItem(name));
+    if(other?.pending&&other.expires>Date.now()&&other.data!==savedCiphertext.get(draft.taskId)){
+      // Do not replace a queued answer from another tab with a new edit.
+      drafts.delete(draft.taskId);
+      storageWarning='其他页面已有这份问卷待同步。请刷新页面，核对原提交。';
+      return false;
+    }
+    const encoded=encodeBytes(data);
+    localStorage.setItem(name,JSON.stringify({expires:draft.expires,pending:!!(draft.sentAt||draft.conflict),iv:encodeBytes(iv),data:encoded}));
+    savedCiphertext.set(draft.taskId,encoded);
+  }catch{storageWarning=storageUnavailable}
+}
+
+function makeDraft(task,sentAt=''){
+  return {owner:state.participant_id,taskId:task.task_id,key:task.key,day:task.date_local,
+    version:task.version,answers:collectAnswers(),sentAt,expires:Date.now()+draftTTL};
+}
+
+async function saveEdit(){
+  if(!currentForm||syncing)return;
+  const task=currentForm;
+  await storeDraft(makeDraft(task));
+  if(currentForm===task)$('formDraftNotice').textContent=storageWarning||'本机已加密暂存 48 小时，尚未提交。';
+}
+
+function restoreDraft(task){
+  $('formDraftNotice').textContent=storageWarning;
+  $('submitBtn').textContent='提交本次记录';
+  $('submitBtn').disabled=syncing;
+  const draft=drafts.get(task.task_id);
+  if(!draft)return;
+  if(draft.expires<=Date.now()){
+    forgetDraft(task.task_id);
+    $('formDraftNotice').textContent='上次暂存已过期。请核对实验日和已有提交记录。';
+    return;
+  }
+  if(!canSync(draft)){
+    $('formDraftNotice').textContent='本机保留有未核实的问卷，请返回首页核对并联系主试。';
+    $('questions').replaceChildren();
+    $('submitBtn').disabled=true;
+    return;
+  }
+  for(const q of task.questions){
+    const value=draft.answers[q.key];
+    const field=document.querySelector('[data-answer="'+q.key+'"]');
+    if(field){field.value=value??'';continue}
+    if(q.type==='matrix'){
+      for(const row of q.rows){
+        for(const input of document.getElementsByName('q_'+q.key+'_'+row.key))input.checked=input.value===value?.[row.key];
+      }
+    }else{
+      for(const input of document.getElementsByName('q_'+q.key))input.checked=Array.isArray(value)?value.includes(input.value):input.value===value;
+    }
+  }
+  $('formDraftNotice').textContent=draft.sentAt?'上次提交仍待确认，重试将使用原实验日与原答案。':(draft.error||'已恢复本机草稿，请核对后提交。');
+  if(draft.sentAt){
+    $('submitBtn').textContent='重试同步';
+    $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=true);
+  }
+}
+
+async function getSnapshot(){
+  const latest=await api(portalBase,{signal:AbortSignal.timeout?.(15000)});
+  if(!latest?.participant_id||(state&&latest.participant_id!==state.participant_id))throw new Error('入口状态不一致，请刷新页面');
+  $('connectionState').textContent='系统在线';
+  return latest;
+}
+
+async function sendDraft(draft){
+  const task=state.forms?.find(t=>taskMatches(draft,t));
+  if(!canSync(draft))return false;
+  let received=false;
+  try{
+    const response=await api(portalBase+'/questionnaires/'+encodeURIComponent(draft.key),{
+      method:'POST',signal:AbortSignal.timeout?.(15000),
+      body:JSON.stringify({answers:draft.answers,date_local:draft.day,form_version:draft.version,client_submitted_at_utc:draft.sentAt}),
+    });
+    if(!response?.ok)throw new Error('提交结果尚未确认');
+    received=true;
+    task.completed=true;
+    forgetDraft(draft.taskId);
+    $('submissionNotice').textContent='问卷已保存，无需重复提交。';
+    try{state=await getSnapshot()}catch{$('connectionState').textContent='状态刷新延迟'}
+  }catch(e){
+    try{
+      state=await getSnapshot();
+      received=e.status!==400&&matchesAttempt(draft);
+      if(received){
+        forgetDraft(draft.taskId);
+        $('submissionNotice').textContent='这份问卷已有提交记录，已保留；如需更正请联系主试。';
+      }else if(hasReceipt(state,draft.taskId)){
+        await storeDraft({...draft,conflict:true});
+        $('submissionNotice').textContent='已有提交记录，本机答案未覆盖原记录。';
+        return false;
+      }
+    }catch{$('connectionState').textContent='暂时离线'}
+    if(!received&&e.status===400){
+      await storeDraft({...draft,sentAt:'',error:e.message});
+      if(currentForm?.task_id===draft.taskId){
+        $('formError').textContent=e.message;
+        $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+      }else $('submissionNotice').textContent='问卷未入库，请核对本机草稿。'+e.message;
+    }else if(!received&&e.status===404){
+      $('submissionNotice').textContent='入口或任务已变更，无法确认提交，请联系主试。';
+    }
+  }
+  return received;
+}
+
+async function submitForm(){
+  if(!currentForm||syncing)return;
+  const task=currentForm, previous=drafts.get(task.task_id);
+  if(previous&&previous.expires<=Date.now()){
+    forgetDraft(task.task_id);
+    $('formError').textContent='暂存已过期，请返回首页刷新并核对提交状态。';
+    $('submitBtn').disabled=true;
+    return;
+  }
+  const draft=previous?.sentAt&&taskMatches(previous,task)?previous:makeDraft(task,new Date().toISOString());
+  syncing=true;
+  $('submitBtn').disabled=true;
+  $('backBtn').disabled=true;
+  $('formError').textContent='';
+  $('submissionNotice').textContent='';
+  $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=true);
+  try{
+    if(await storeDraft(draft)===false){
+      $('formError').textContent=storageWarning;
+      $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+      return;
+    }
+    const received=await sendDraft(draft);
+    if(received||hasReceipt(state,draft.taskId)||drafts.get(draft.taskId)?.sentAt){
+      showHome();
+      render();
+    }else{
+      $('formError').scrollIntoView({behavior:'smooth',block:'center'});
+    }
+  }finally{
+    syncing=false;
+    $('submitBtn').disabled=false;
+    $('backBtn').disabled=false;
+  }
+}
 function openLighting(dateLocal){currentLighting=(state.lighting_tasks||[state.lighting]).find(x=>x.date_local===dateLocal);if(!currentLighting)return;const scope=currentLighting.time_scope;$('home').classList.add('hidden');$('lightView').classList.remove('hidden');$('lightDate').value=currentLighting.date_local;$('lightDateText').textContent=`${currentLighting.date_local} · Day ${currentLighting.study_day}`;$('lightScope').innerHTML=`<strong>${esc(currentLighting.title||'Lighting 光照记录')} · ${esc(scope.range)}</strong><span>${esc(scope.explanation)}</span>`;$('lightFile').value='';$('lightError').textContent=''}
 async function fileSha256(file){const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('')}
 async function submitLighting(){const file=$('lightFile').files[0];if(!file||!currentLighting){$('lightError').textContent='请选择 Lighting 原始文件';return}$('lightSubmitBtn').disabled=true;$('lightError').textContent='';try{const date=currentLighting.date_local;if(currentLighting.direct_upload){$('lightSubmitBtn').textContent='正在校验文件…';const sha256=await fileSha256(file),base=`/api/v1/portal/${encodeURIComponent(token)}/lighting/direct`,prepared=await api(base,{method:'POST',body:JSON.stringify({date_local:date,filename:file.name,size_bytes:file.size,sha256})});if(prepared.status!=='qc'&&!prepared.uploaded){$('lightSubmitBtn').textContent='正在直传 OSS…';const uploaded=await fetch(prepared.upload_url,{method:'PUT',headers:prepared.upload_headers,body:file});if(!uploaded.ok)throw new Error(`OSS 上传失败（HTTP ${uploaded.status}）`)}if(prepared.status!=='qc'){$('lightSubmitBtn').textContent='正在检查文件…';await api(`${base}/${encodeURIComponent(prepared.upload_uid)}/complete`,{method:'POST',body:'{}'})}}else{const url=`/api/v1/portal/${encodeURIComponent(token)}/lighting?date_local=${encodeURIComponent(date)}&filename=${encodeURIComponent(file.name)}`;const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});let data={};try{data=await response.json()}catch{}if(!response.ok)throw new Error(data.detail||`HTTP ${response.status}`)}state=await api(`/api/v1/portal/${encodeURIComponent(token)}`);render();showHome()}catch(e){$('lightError').textContent=e.message}finally{$('lightSubmitBtn').disabled=false;$('lightSubmitBtn').textContent='上传并检查'}}
-async function refreshHome(){if($('home').classList.contains('hidden'))return;try{state=await api(`/api/v1/portal/${encodeURIComponent(token)}`);render()}catch{}}
-async function boot(){try{state=await api(`/api/v1/portal/${encodeURIComponent(token)}`);render();setInterval(updateClock,1000);setInterval(refreshHome,60000)}catch(e){$('loading').innerHTML=`<div class="error"><strong>无法接入研究工作台</strong><br>${esc(e.message)}</div>`}}
-$('backBtn').addEventListener('click',showHome);$('lightBackBtn').addEventListener('click',showHome);$('submitBtn').addEventListener('click',submitForm);$('lightSubmitBtn').addEventListener('click',submitLighting);$('studyEntry').addEventListener('click',openStudy);document.querySelectorAll('[data-close-dialog]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.closeDialog).close()));boot();
-</script>
-<script>
-const baseRender=render;
-render=function(){
-  baseRender();
+let refreshing=false;
+async function refreshHome(){
+  if(syncing||refreshing||currentForm||currentLighting||!state)return;
+  refreshing=true;
+  let posting=false;
+  $('retrySync').disabled=true;
+  try{
+    const latest=await getSnapshot();
+    if(currentForm||currentLighting||syncing)return;
+    state=latest;
+    reconcileDrafts();
+    for(const draft of [...drafts.values()]){
+      if(!draft.sentAt||!canSync(draft))continue;
+      // Keep navigation usable unless a queued POST is in flight.
+      posting=syncing=true;
+      $('home').inert=true;
+      if(!await sendDraft(draft))break;
+    }
+    render();
+  }catch(e){
+    $('connectionState').textContent=e.status===404?'入口已失效':'暂时离线';
+    if(e.status===404)$('submissionNotice').textContent='请联系主试确认入口，待同步记录不会转交其他入口。';
+  }finally{
+    if(posting){
+      $('home').inert=false;
+      syncing=false;
+    }
+    $('retrySync').disabled=false;
+    refreshing=false;
+  }
+}
+
+async function boot(){
+  if(refreshing||state)return;
+  refreshing=true;
+  try{
+    state=await getSnapshot();
+    await loadDrafts();
+    reconcileDrafts();
+    render();
+    setInterval(updateClock,1000);
+    setInterval(refreshHome,60000);
+  }catch(e){
+    $('loading').innerHTML='<div class="error"><strong>无法接入研究工作台</strong><br>'+esc(e.message)+'</div>';
+  }finally{refreshing=false}
+  if([...drafts.values()].some(x=>x.sentAt&&canSync(x)))await refreshHome();
+}
+
+function renderReminders(){
   if(!$('fieldReminders')){
     const box=document.createElement('div');box.id='fieldReminders';box.className='special';
     box.innerHTML='<div class="special-title">现场提醒</div><div id="morningReminder" class="alert hidden"></div><div id="chargeReminder" class="alert hidden"></div><div id="fieldTips" class="portal-note"></div>';
@@ -110,11 +468,28 @@ render=function(){
   }
   const reminders=state.field_reminders||{},morning=reminders.morning_restart||{},charge=reminders.evening_charge||{};
   $('morningReminder').classList.toggle('hidden',!morning.show);
-  if(morning.show)$('morningReminder').innerHTML=`<span class="alert-icon">早</span><span><strong>${esc(morning.text)}</strong><span>${morning.completed?'晨间问卷已完成；请按次晨流程保存旧数据、开始新记录。':'旧数据保存到手机后即可开始新记录，无需等待网络上传。'}</span></span>`;
+  const detail=morning.first_day?'首日没有前一天的文件，开始记录后请按教学要求佩戴。':
+    morning.completed?'晨间问卷已完成。若已开始今日记录，请继续佩戴。':'旧数据保存到手机后即可开始新记录，无需等待网络上传。';
+  if(morning.show)$('morningReminder').innerHTML='<span class="alert-icon">早</span><span><strong>'+esc(morning.text)+'</strong><span>'+detail+'</span></span>';
   $('chargeReminder').classList.toggle('hidden',!charge.show);
-  if(charge.show)$('chargeReminder').innerHTML=`<span class="alert-icon">充</span><span><strong>${esc(charge.text)}</strong><span>这是今天最后一个现场动作。</span></span>`;
+  if(charge.show)$('chargeReminder').innerHTML='<span class="alert-icon">充</span><span><strong>'+esc(charge.text)+'</strong><span>这是今天最后一个现场动作。</span></span>';
   $('fieldTips').textContent=[reminders.wearing,reminders.raw_file].filter(Boolean).join(' · ');
-};
+  $('fieldReminders').classList.toggle('hidden',!morning.show&&!charge.show&&!$('fieldTips').textContent);
+}
+
+$('questions').addEventListener('input',saveEdit);
+$('questions').addEventListener('change',saveEdit);
+$('backBtn').addEventListener('click',()=>{showHome();showDraftStatus()});
+$('lightBackBtn').addEventListener('click',showHome);
+$('submitBtn').addEventListener('click',submitForm);
+$('retrySync').addEventListener('click',refreshHome);
+$('lightSubmitBtn').addEventListener('click',submitLighting);
+$('studyEntry').addEventListener('click',openStudy);
+document.querySelectorAll('[data-close-dialog]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.closeDialog).close()));
+window.addEventListener('online',()=>state?refreshHome():boot());
+window.addEventListener('offline',()=>{$('connectionState').textContent='暂时离线'});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshHome()});
+boot();
 </script>
 </body>
 </html>

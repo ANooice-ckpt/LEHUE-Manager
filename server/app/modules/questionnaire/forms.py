@@ -8,6 +8,7 @@ calling service instead of being asked again in the questionnaire.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -156,10 +157,14 @@ def validate_answers(form: dict[str, Any], answers: dict[str, Any]) -> dict[str,
 
         question_type = question["type"]
         if question_type in {"scale", "number"}:
+            if isinstance(value, bool):
+                raise ValueError(f"无效答案：{question['label']}")
             try:
                 number = float(value)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"无效答案：{question['label']}") from exc
+            if not math.isfinite(number) or (question_type == "scale" and not number.is_integer()):
+                raise ValueError(f"无效答案：{question['label']}")
             if number < float(question.get("min", number)) or number > float(question.get("max", number)):
                 raise ValueError(f"答案超出范围：{question['label']}")
             normalized[key] = int(number) if number.is_integer() else number
@@ -195,7 +200,11 @@ def validate_answers(form: dict[str, Any], answers: dict[str, Any]) -> dict[str,
                 raise ValueError(f"请完成每一行：{question['label']}")
             normalized[key] = {row["key"]: str(value[row["key"]]) for row in question["rows"]}
         else:
-            text = str(value).strip()
+            if not isinstance(value, str):
+                raise ValueError(f"无效答案：{question['label']}")
+            text = value.strip()
+            if question.get("required") and not text:
+                raise ValueError(f"请完成：{question['label']}")
             if len(text) > 2000:
                 raise ValueError(f"文本过长：{question['label']}")
             normalized[key] = text

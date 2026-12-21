@@ -1,4 +1,5 @@
 import importlib
+import json
 from datetime import datetime, timedelta, timezone
 
 
@@ -195,3 +196,80 @@ def test_real_gap_and_accuracy_still_warn(monkeypatch, tmp_path):
     assert summary["status"] == "WARNING"
     assert f"max_gap>{gps.settings.qc_gap_warning_seconds}s" in summary["warnings"]
     assert f"accuracy>{gps.settings.qc_poor_accuracy_m}m:2" in summary["warnings"]
+
+
+def _gps_subject(dbmod):
+    with dbmod.db() as conn:
+        conn.execute("INSERT INTO participants(participant_id,secret_salt,secret_hash,created_at_utc) VALUES('001','s','h','now')")
+        conn.execute("""INSERT INTO study_subjects(participant_id,status,start_date,final_end,created_at_utc,updated_at_utc)
+                        VALUES('001','running','2026-08-11','2026-08-11','now','now')""")
+
+
+def test_fractional_gps_times_at_midnight_and_closeout(monkeypatch, tmp_path):
+    dbmod, gps = _reload(monkeypatch, tmp_path)
+    _gps_subject(dbmod)
+    midnight = datetime(2026, 8, 10, 16, tzinfo=timezone.utc)
+    for ms in (999, 1, -1, 0, 1000):
+        gps.ingest("001", {"_type": "location", "tst": midnight.timestamp() + ms / 1000,
+                           "lat": 0, "lon": 0}, None, None)
+    assert len(gps.get_locations("001", "2026-08-10")) == 1
+    assert [r["recorded_at_utc"] for r in gps.get_locations("001", "2026-08-11")] == [
+        gps.iso_utc(midnight + timedelta(milliseconds=ms)) for ms in (0, 1, 999, 1000)]
+    summary = gps.daily_acquisition_summary("001", gps.iso_utc(midnight), gps.iso_utc(midnight + timedelta(seconds=1)))
+    assert summary["point_count"] == 3 and summary["first_delay_seconds"] == 0
+    narrow = gps.daily_acquisition_summary("001", gps.iso_utc(midnight + timedelta(milliseconds=1)),
+                                           gps.iso_utc(midnight + timedelta(milliseconds=999)))
+    assert narrow["point_count"] == 1
+    track = gps.track_diagnostic("001", 1, now=midnight)
+    assert track["total_point_count"] == 2 and track["latest_recorded_at_utc"] == gps.iso_utc(midnight)
+    with dbmod.db() as conn:
+        for us in (0, 500001):
+            end = midnight + timedelta(seconds=12, microseconds=us)
+            conn.execute("UPDATE study_subjects SET awaiting_final_morning=1,exposure_ended_at_utc=?",
+                         (gps.iso_utc(end),))
+            for offset in (-1, 0, 1, 12000, 12001, 12500, 12501):
+                t = midnight + timedelta(milliseconds=offset)
+                assert gps.accepts_recorded_time(conn, "001", t) == (midnight <= t < end)
+
+
+def test_closeout_filters_individual_motion_samples_before_archive(monkeypatch, tmp_path):
+    dbmod, gps = _reload(monkeypatch, tmp_path)
+    _gps_subject(dbmod)
+    start = datetime(2026, 8, 10, 16, tzinfo=timezone.utc)
+    base = int(start.timestamp() * 1000)
+    with dbmod.db() as conn:
+        conn.execute("""UPDATE study_subjects SET awaiting_final_morning=1,
+                        exposure_ended_at_utc='2026-08-10T16:00:12.500000Z'""")
+
+    def step(offset):
+        return {"received_at_ms": base + 14000, "received_elapsed_realtime_ns": 20_000_000_000,
+                "elapsed_realtime_ns": (6000 + offset) * 1_000_000, "values": [1.0]}
+
+    def batch(uid, offsets):
+        first = base + offsets[0]
+        return {"_type": "mobile_motion", "_id": uid, "tst": first / 1000,
+                "mobile_event": {"kind": "motion", "event_id": uid, "observed_at_ms": first,
+                                 "payload": {"sensor_type": "step_detector", "samples": [step(t) for t in offsets]}}}
+
+    for name, times in (("start", [-1, 0]), ("end", [11500, 12500, 13500])):
+        packet = batch(name, times)
+        assert gps.ingest("001", packet, None, None, start)["stored"]
+        assert gps.ingest("001", packet, None, None, start)["duplicate"]
+        assert packet == batch(name, times)
+    assert not gps.ingest("001", batch("outside", [12500, 14000]), None, None, start)["stored"]
+    invalid = batch("missing", [1000])
+    del invalid["mobile_event"]["payload"]["samples"][0]["received_elapsed_realtime_ns"]
+    assert not gps.ingest("001", invalid, None, None, start)["stored"]
+    with dbmod.db() as conn:
+        rows = conn.execute("SELECT raw_json, recorded_at_utc FROM raw_events ORDER BY id").fetchall()
+        assert conn.execute("SELECT COUNT(*) FROM gps_locations").fetchone()[0] == 0
+    archived = (gps.settings.raw_archive_dir / "2026-08-11.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == len(archived) == 2
+    for row, line, ms, excluded in zip(rows, archived, (0, 11500), (1, 2)):
+        packet = json.loads(row["raw_json"])
+        assert packet == json.loads(line)["payload"]
+        assert packet["excluded_sample_count"] == excluded
+        assert row["recorded_at_utc"] == gps.iso_utc(start + timedelta(milliseconds=ms))
+        assert packet["tst"] == (base + ms) / 1000
+        assert packet["mobile_event"]["observed_at_ms"] == base + ms
+        assert packet["mobile_event"]["payload"]["samples"] == [step(ms)]

@@ -6,16 +6,18 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import settings
-from app.core.db import connect, init_db
-from app.core.identity_db import connect_identity, init_identity_db
+from app.core.db import init_db
+from app.core.identity_db import init_identity_db
+from app.core.snapshot_checks import PendingArchive, archive_limits, check_archives, check_bindings, snapshot_cut
 
 
 STATE_BUNDLE_FORMAT = 1
@@ -47,8 +49,8 @@ def _sha256(path: Path) -> str:
 
 
 def _copy_database(source, destination: Path, *, clear_sessions: bool = False) -> None:
-    with closing(source()) as src, closing(sqlite3.connect(destination)) as dst:
-        src.backup(dst)
+    with closing(sqlite3.connect(destination)) as dst:
+        source.backup(dst)
         if clear_sessions:
             dst.execute("DELETE FROM web_sessions")
         dst.commit()
@@ -57,7 +59,7 @@ def _copy_database(source, destination: Path, *, clear_sessions: bool = False) -
 def _lighting_references(database: Path) -> list[dict]:
     with closing(sqlite3.connect(database)) as conn:
         rows = conn.execute(
-            """SELECT upload_uid,storage_backend,object_key,sha256,file_size_bytes
+            """SELECT upload_uid,storage_backend,object_key,sha256,file_size_bytes,upload_status
                FROM lighting_files ORDER BY id"""
         ).fetchall()
     return [
@@ -68,6 +70,7 @@ def _lighting_references(database: Path) -> list[dict]:
             "object_key": row[2],
             "sha256": row[3],
             "size": row[4],
+            "upload_status": row[5],
             "portable": row[1] == "oss",
         }
         for row in rows
@@ -105,8 +108,20 @@ def create_state_bundle(destination: Path) -> Path:
         temporary = Path(temporary_text)
         main_copy = temporary / DB_NAMES[0]
         identity_copy = temporary / DB_NAMES[1]
-        _copy_database(connect, main_copy)
-        _copy_database(connect_identity, identity_copy, clear_sessions=True)
+        for attempt in range(4):
+            try:
+                with snapshot_cut(settings) as (main, identity, limits):
+                    _copy_database(main, main_copy)
+                    _copy_database(identity, identity_copy, clear_sessions=True)
+                break
+            except PendingArchive:
+                if attempt == 3:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+        check_bindings(main_copy, identity_copy)
+        for name in DB_NAMES:
+            _validate_database(temporary / name, name)
+        _validate_credentials(main_copy, source_key)
         lighting = _lighting_references(main_copy)
         metadata = temporary / "metadata"
         metadata.mkdir()
@@ -135,22 +150,27 @@ def create_state_bundle(destination: Path) -> Path:
             "sensitive": True,
             "note": "Contains credentials and participant data. Store as a secret.",
         }
-        manifest_path = temporary / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        gps_files = sorted(settings.raw_archive_dir.rglob("*.jsonl")) if settings.raw_archive_dir.exists() else []
-        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for name in DB_NAMES:
-                archive.write(temporary / name, name)
-            archive.write(manifest_path, "manifest.json")
-            archive.write(metadata / "credential_source_key", KEY_PATH)
-            for path in gps_files:
-                archive.write(path, (Path("gps_raw") / path.relative_to(settings.raw_archive_dir)).as_posix())
+        # Publish only a complete ZIP. An interrupted or rejected export leaves
+        # the last good destination untouched.
+        with tempfile.TemporaryDirectory(prefix=".lehue-export-", dir=destination.parent) as output:
+            staged = Path(output) / destination.name
+            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in DB_NAMES:
+                    archive.write(temporary / name, name)
+                manifest["gps_archive"] = check_archives(main_copy, settings.raw_archive_dir, limits, archive)
+                archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                archive.write(metadata / "credential_source_key", KEY_PATH)
+            os.replace(staged, destination)
     return destination
 
 
 def create_temporary_state_bundle() -> tuple[str, str]:
     temporary = Path(tempfile.mkdtemp(prefix="lehue_state_bundle_"))
-    return str(create_state_bundle(temporary)), str(temporary)
+    try:
+        return str(create_state_bundle(temporary)), str(temporary)
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
 
 
 def _safe_archive_names(archive: zipfile.ZipFile) -> set[str]:
@@ -194,7 +214,7 @@ def _validate_target_compatibility(manifest: dict, main_database: Path) -> None:
 
     with closing(sqlite3.connect(main_database)) as conn:
         rows = conn.execute(
-            "SELECT upload_uid,storage_backend,object_key,sha256,file_size_bytes FROM lighting_files ORDER BY id"
+            "SELECT upload_uid,storage_backend,object_key,sha256,file_size_bytes,upload_status FROM lighting_files ORDER BY id"
         ).fetchall()
     manifest_lighting = manifest.get("lighting_canonical_objects")
     if not isinstance(manifest_lighting, list):
@@ -212,6 +232,9 @@ def _validate_target_compatibility(manifest: dict, main_database: Path) -> None:
     ]
     if manifest_references != database_references:
         raise ValueError("State bundle Lighting manifest does not match its database")
+    for item, record in zip(manifest_lighting, rows, strict=True):
+        if item.setdefault("upload_status", record[5]) != record[5]:
+            raise ValueError("State bundle Lighting upload status mismatch")
     if settings.light_storage_backend == "oss" and any(row[1] != "oss" for row in rows):
         raise ValueError(
             "State bundle contains local-only Lighting raw references and cannot be applied to an OSS environment"
@@ -269,14 +292,55 @@ def _extract_and_validate(source: Path, destination: Path) -> tuple[dict, str]:
             raise ValueError(f"State bundle database checksum does not match manifest: {name}")
         _validate_database(destination / name, name)
     _validate_target_compatibility(manifest, destination / DB_NAMES[0])
+    check_bindings(destination / DB_NAMES[0], destination / DB_NAMES[1])
+    actual = check_archives(destination / DB_NAMES[0], gps_root, archive_limits(gps_root))
+    if "gps_archive" in manifest and actual != manifest["gps_archive"]:
+        raise ValueError("GPS archive checksum or file list mismatch")
     return manifest, source_key
 
 
 def inspect_state_bundle(source: Path) -> dict:
     source = Path(source)
     with tempfile.TemporaryDirectory(prefix="lehue-state-inspect-") as temporary_text:
-        manifest, _ = _extract_and_validate(source, Path(temporary_text))
+        manifest, source_key = _extract_and_validate(source, Path(temporary_text))
+        _validate_credentials(Path(temporary_text) / DB_NAMES[0], source_key)
     return manifest
+
+
+def _validate_credentials(database: Path, key: str) -> None:
+    cipher = Fernet(key.encode("ascii"))
+    with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)) as conn:
+        try:
+            for table, column in (("participants", "secret_ciphertext"), ("study_subjects", "portal_token_ciphertext")):
+                columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if column not in columns:
+                    continue
+                for row in conn.execute(f"SELECT {column} FROM {table} WHERE {column}<>''"):
+                    cipher.decrypt(row[0].encode("ascii"))
+        except (InvalidToken, UnicodeEncodeError) as exc:
+            raise ValueError("Credential key cannot decrypt the database; this state cannot be exported as a usable State Bundle") from exc
+
+
+def _preserve_unusable_state(backup_dir: Path, reason: str) -> Path:
+    """Keep original bytes when damaged databases or an old key prevent a normal rollback."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    preserved = Path(tempfile.mkdtemp(prefix=f"before_restore_unusable_{_utc_stamp()}_", dir=backup_dir))
+    for name, source in zip(DB_NAMES, (settings.db_path, settings.identity_db_path)):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(f"{source}{suffix}")
+            if path.exists():
+                shutil.copy2(path, preserved / f"{name}{suffix}")
+    if settings.raw_archive_dir.exists():
+        shutil.copytree(settings.raw_archive_dir, preserved / "gps_raw")
+    marker = settings.data_dir / ".restore-in-progress"
+    if marker.exists():
+        shutil.copy2(marker, preserved / marker.name)
+    (preserved / "RECOVERY_NOTE.txt").write_text(
+        "This is a raw preservation copy, NOT a restorable State Bundle.\n"
+        "Keep the original credential key/configuration for manual recovery.\n"
+        "No original Lighting objects have been deleted.\n" + reason + "\n", encoding="utf-8",
+    )
+    return preserved
 
 
 def _reencrypt_credentials(database: Path, source_key: str) -> None:
@@ -307,26 +371,89 @@ def _reencrypt_credentials(database: Path, source_key: str) -> None:
             raise ValueError("State bundle contains credential data that its source key cannot decrypt") from exc
 
 
+@contextmanager
+def _restore_lock():
+    """Only one offline installer per environment. The OS releases locks on process exit."""
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with (settings.data_dir / ".restore.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("Cannot obtain the offline restore lock. Check for another restore process.") from exc
+        yield
+
+
 def restore_state_bundle(source: Path, backup_dir: Path) -> tuple[Path, dict]:
     """Validate, create a rollback bundle, re-key credentials, then replace runtime state."""
     source, backup_dir = Path(source), Path(backup_dir)
     settings.data_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="lehue-state-restore-", dir=settings.data_dir.parent) as temporary_text:
+    with _restore_lock(), tempfile.TemporaryDirectory(
+        prefix="lehue-state-restore-", dir=settings.data_dir.parent
+    ) as temporary_text:
         temporary = Path(temporary_text)
         manifest, source_key = _extract_and_validate(source, temporary)
-        rollback = create_state_bundle(backup_dir / f"before_restore_{_utc_stamp()}.zip")
         _reencrypt_credentials(temporary / DB_NAMES[0], source_key)
+        try:
+            if (settings.data_dir / ".restore-in-progress").exists():
+                raise ValueError("Previous restore interrupted. Its marker points to the original files and rollback.")
+            for name, target in zip(DB_NAMES, (settings.db_path, settings.identity_db_path)):
+                _validate_database(target, name)
+            _validate_credentials(settings.db_path, settings.credential_encryption_key.strip())
+            rollback = create_state_bundle(backup_dir / f"before_restore_{_utc_stamp()}.zip")
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            rollback = _preserve_unusable_state(backup_dir, str(exc))
+        _install_state(temporary, rollback)
+    return rollback, manifest
 
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        for name, target in zip(DB_NAMES, (settings.db_path, settings.identity_db_path)):
-            for suffix in ("-wal", "-shm", "-journal"):
-                Path(f"{target}{suffix}").unlink(missing_ok=True)
-            os.replace(temporary / name, target)
 
-        staged_gps = temporary / "gps_raw"
-        if settings.raw_archive_dir.exists():
-            shutil.rmtree(settings.raw_archive_dir)
-        shutil.copytree(staged_gps, settings.raw_archive_dir)
+def _install_state(staged: Path, rollback: Path) -> None:
+    """Keep original files on the same volume until both schemas start successfully."""
+    marker = settings.data_dir / ".restore-in-progress"
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    previous = marker.read_bytes() if marker.exists() else None
+    original = Path(tempfile.mkdtemp(prefix="lehue-original-", dir=settings.data_dir.parent))
+    targets = [settings.db_path, settings.identity_db_path, settings.raw_archive_dir]
+    saved, installed = [], []
+    try:
+        pending = staged / marker.name
+        with pending.open("w", encoding="utf8") as handle:
+            json.dump({"original": str(original), "rollback": str(rollback)}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(pending, marker)
+        for target in targets:
+            paths = [target] if target == settings.raw_archive_dir else [
+                target, *(Path(f"{target}{suffix}") for suffix in ("-wal", "-shm", "-journal"))
+            ]
+            for path in paths:
+                if path.exists():
+                    os.replace(path, original / path.name)
+                    saved.append(path)
+        for filename, target in zip((*DB_NAMES, "gps_raw"), targets):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged / filename, target)
+            installed.append(target)
         init_db()
         init_identity_db()
-    return rollback, manifest
+    except BaseException:
+        for target in reversed(installed):
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                path = Path(str(target) + suffix)
+                if path.exists():
+                    os.replace(path, staged / ("failed-" + path.name))
+        for path in reversed(saved):
+            os.replace(original / path.name, path)
+        if previous is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_bytes(previous)
+        original.rmdir()
+        raise
+    marker.unlink()
+    shutil.rmtree(original)

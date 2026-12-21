@@ -4,7 +4,11 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 
+# Compatibility for scripts that previously called the preparation checks here.
+from app.modules.study.readiness import preparation_gps_received, refresh_subject_ready
+
 from .config import settings
+from app.modules.gps.coverage import install_schema as install_gps_coverage_schema
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -30,6 +34,7 @@ CREATE TABLE IF NOT EXISTS raw_events (
     headers_user TEXT,
     headers_device TEXT,
     raw_json TEXT NOT NULL,
+    ingest_issue TEXT NOT NULL DEFAULT '',
     archive_ok INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(participant_id) REFERENCES participants(participant_id),
     UNIQUE(participant_id, event_uid)
@@ -58,12 +63,20 @@ CREATE TABLE IF NOT EXISTS gps_locations (
     trigger TEXT,
     source TEXT,
     owntracks_tid TEXT,
+    is_teaching INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(raw_event_id) REFERENCES raw_events(id) ON DELETE CASCADE,
     FOREIGN KEY(participant_id) REFERENCES participants(participant_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_gps_participant_recorded
 ON gps_locations(participant_id, recorded_at_utc);
+
+CREATE INDEX IF NOT EXISTS idx_gps_latest_received
+ON gps_locations(participant_id, rtrim(received_at_utc,'Z') DESC, raw_event_id DESC);
+
+CREATE VIEW IF NOT EXISTS gps_usable_locations AS
+SELECT * FROM gps_locations WHERE lat BETWEEN -90 AND 90 AND lon BETWEEN -180 AND 180
+    AND (accuracy_m IS NULL OR accuracy_m BETWEEN 0 AND 1.7976931348623157e308);
 
 CREATE TABLE IF NOT EXISTS study_subjects (
     participant_id TEXT PRIMARY KEY,
@@ -185,6 +198,17 @@ CREATE TABLE IF NOT EXISTS device_assignments (
 CREATE INDEX IF NOT EXISTS idx_device_assignments_participant
 ON device_assignments(participant_id, effective_from_utc);
 
+CREATE INDEX IF NOT EXISTS idx_device_assignments_pack
+ON device_assignments(pack_id, effective_from_utc);
+
+CREATE TABLE IF NOT EXISTS maintenance_status (
+    job TEXT PRIMARY KEY,
+    last_attempt_utc TEXT NOT NULL,
+    last_success_utc TEXT,
+    duration_ms INTEGER NOT NULL,
+    error TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS incidents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     incident_uid TEXT NOT NULL UNIQUE,
@@ -227,6 +251,12 @@ PARTICIPANT_COLUMNS = {
 }
 
 SUBJECT_COLUMNS = {
+    "formal_started_at_utc": "TEXT NOT NULL DEFAULT ''",
+    "withdrawn_at_utc": "TEXT NOT NULL DEFAULT ''",
+    "withdrawn_by": "TEXT NOT NULL DEFAULT ''",
+    "withdrawal_note": "TEXT NOT NULL DEFAULT ''",
+    "s1_confirmed_at_utc": "TEXT NOT NULL DEFAULT ''",
+    "s1_confirmed_by": "TEXT NOT NULL DEFAULT ''",
     "exposure_ended_at_utc": "TEXT NOT NULL DEFAULT ''",
     **PORTAL_COLUMNS,
     "awaiting_final_morning": "INTEGER NOT NULL DEFAULT 0",
@@ -239,6 +269,8 @@ SUBJECT_COLUMNS = {
 }
 
 LIGHTING_COLUMNS = {
+    "prepared_at_utc": "TEXT NOT NULL DEFAULT ''",
+    "verified_at_utc": "TEXT NOT NULL DEFAULT ''",
     "storage_backend": "TEXT NOT NULL DEFAULT 'local'",
     "object_key": "TEXT NOT NULL DEFAULT ''",
     "upload_status": "TEXT NOT NULL DEFAULT 'qc'",
@@ -249,6 +281,7 @@ LIGHTING_COLUMNS = {
 }
 
 QUESTIONNAIRE_COLUMNS = {
+    "client_submitted_at_utc": "TEXT NOT NULL DEFAULT ''",
     "calendar_date_local": "TEXT NOT NULL DEFAULT ''",
 }
 
@@ -385,33 +418,64 @@ def _normalize_device_statuses(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE device_packs SET status='in_use' WHERE status='running'")
 
 
-def refresh_subject_ready(conn: sqlite3.Connection, participant_id: str, ready_at_utc: str) -> bool:
-    """Persist Ready after real GPS and parser-readable Lighting preparation returns."""
-    subject = conn.execute(
-        "SELECT status,preparation_started_at_utc FROM study_subjects WHERE participant_id=?",
-        (participant_id,),
-    ).fetchone()
-    if not subject or subject["status"] != "scheduled" or not subject["preparation_started_at_utc"]:
-        return False
-    prepared_at = subject["preparation_started_at_utc"]
-    gps_ok = conn.execute(
-        "SELECT 1 FROM gps_locations WHERE participant_id=? AND received_at_utc>=? LIMIT 1",
-        (participant_id, prepared_at),
-    ).fetchone()
-    lighting_ok = conn.execute(
-        """SELECT 1 FROM lighting_files
-           WHERE participant_id=? AND is_test=1 AND upload_status='qc'
-             AND quality<>'unreadable' AND records_total>0 AND uploaded_at_utc>=?
-           LIMIT 1""",
-        (participant_id, prepared_at),
-    ).fetchone()
-    if not gps_ok or not lighting_ok:
-        return False
-    conn.execute(
-        "UPDATE study_subjects SET status='ready',ready_at_utc=?,updated_at_utc=? WHERE participant_id=? AND status='scheduled'",
-        (ready_at_utc, ready_at_utc, participant_id),
-    )
-    return True
+def _ensure_acquisition_columns(conn: sqlite3.Connection) -> None:
+    if "is_teaching" not in {r["name"] for r in conn.execute("PRAGMA table_info(gps_locations)")}:
+        conn.execute("ALTER TABLE gps_locations ADD COLUMN is_teaching INTEGER NOT NULL DEFAULT 0")
+    if "ingest_issue" not in {r["name"] for r in conn.execute("PRAGMA table_info(raw_events)")}:
+        conn.execute("ALTER TABLE raw_events ADD COLUMN ingest_issue TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_raw_events_pending_archive ON raw_events(id) WHERE archive_ok=0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_raw_events_issue ON raw_events(ingest_issue) WHERE ingest_issue<>''")
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(device_assignments)")}
+    for column in ("light_serial", "ax3_serial"):
+        # NULL distinguishes unknown historical hardware from an explicitly empty serial.
+        if column not in columns:
+            conn.execute(f"ALTER TABLE device_assignments ADD COLUMN {column} TEXT")
+    for key in ("participant_id", "pack_id"):
+        index = f"idx_open_assignment_{key}"
+        try:
+            conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON device_assignments({key}) WHERE effective_to_utc=''")
+        except sqlite3.IntegrityError:
+            logging.warning("设备分配存在历史冲突，保留记录并限制新增冲突，请核对 %s", key)
+            for action in ("INSERT", "UPDATE"):
+                ignore_current = "AND id <> OLD.id" if action == "UPDATE" else ""
+                conn.execute(f"""CREATE TRIGGER IF NOT EXISTS guard_{index}_{action}
+                    BEFORE {action} ON device_assignments WHEN NEW.effective_to_utc=''
+                    AND EXISTS(SELECT 1 FROM device_assignments WHERE {key}=NEW.{key}
+                        AND effective_to_utc='' {ignore_current})
+                    BEGIN SELECT RAISE(ABORT,'duplicate open assignment'); END""")
+        else:
+            for action in ("INSERT", "UPDATE"):
+                conn.execute(f"DROP TRIGGER IF EXISTS guard_{index}_{action}")
+
+
+def check_revision(record, changes: dict, key: str = "expected_revision") -> None:
+    """Compare a form's snapshot under the writer lock. Legacy callers may omit it."""
+    if key not in changes:
+        return
+    revision = changes[key]
+    if not record or type(revision) is not int or record["revision"] != revision:
+        raise ValueError("记录已变更，请刷新后核对最新信息再操作")
+
+
+def _ensure_field_operations(conn: sqlite3.Connection) -> None:
+    if "hold_contact" not in {r["name"] for r in conn.execute("PRAGMA table_info(incidents)")}:
+        conn.execute("ALTER TABLE incidents ADD COLUMN hold_contact INTEGER NOT NULL DEFAULT 0")
+    # QC runs and GPS heartbeats must not invalidate an operator's open form.
+    for table, key, fields in (
+        ("study_subjects", "participant_id",
+         "status batch_id assigned_ra notes expected_start expected_end start_date end_date final_end "
+         "awaiting_final_morning pack_id preparation_started_at_utc logistics_status"),
+        ("device_packs", "pack_id", "status current_participant_id light_serial ax3_serial notes"),
+    ):
+        if "revision" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        changed = " OR ".join(f"OLD.{name} IS NOT NEW.{name}" for name in fields.split())
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS bump_{table}_revision
+            AFTER UPDATE OF {','.join(fields.split())} ON {table}
+            WHEN {changed}
+            BEGIN
+                UPDATE {table} SET revision=revision+1 WHERE {key}=NEW.{key};
+            END""")
 
 
 def init_db() -> None:
@@ -422,10 +486,13 @@ def init_db() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        install_gps_coverage_schema(conn)
         _ensure_participant_columns(conn)
+        _ensure_acquisition_columns(conn)
         _ensure_subject_columns(conn)
         _ensure_lighting_columns(conn)
         _ensure_questionnaire_columns(conn)
+        _ensure_field_operations(conn)
         _normalize_incident_statuses(conn)
         _normalize_subject_statuses(conn)
         _normalize_device_statuses(conn)

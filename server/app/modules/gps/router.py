@@ -4,6 +4,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
@@ -24,7 +25,8 @@ async def owntracks_ingest(
     if credentials is None:
         raise HTTPException(status_code=401, detail="OwnTracks Basic Auth required.")
     participant_id = credentials.username.strip()
-    if not service.authenticate_participant(participant_id, credentials.password):
+    version = await run_in_threadpool(service.credential_version, participant_id, credentials.password)
+    if version is None:
         raise HTTPException(status_code=403, detail="Invalid participant credential.")
 
     try:
@@ -37,7 +39,11 @@ async def owntracks_ingest(
     # OwnTracks may send X-Limit-U as its configured username. It is diagnostic only;
     # participant identity is taken from authenticated Basic Auth credentials.
     try:
-        service.ingest(participant_id, payload, x_limit_u, x_limit_d)
+        await run_in_threadpool(
+            service.ingest, participant_id, payload, x_limit_u, x_limit_d, service.utc_now(), auth_version=version,
+        )
+    except service.CredentialRevoked as exc:
+        raise HTTPException(status_code=403, detail="Invalid participant credential.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -68,11 +74,15 @@ async def traccar_ingest(request: Request):
     participant_id = participant_id.strip()
     if not participant_id or not secret:
         raise HTTPException(status_code=401, detail="Invalid Traccar device credential.")
-    if not service.authenticate_participant(participant_id, secret):
+    received = service.utc_now()
+    version = await run_in_threadpool(service.credential_version, participant_id, secret)
+    if version is None:
         raise HTTPException(status_code=403, detail="Invalid participant credential.")
 
     try:
-        traccar_service.ingest(participant_id, payload)
+        await run_in_threadpool(traccar_service.ingest, participant_id, payload, received, auth_version=version)
+    except service.CredentialRevoked as exc:
+        raise HTTPException(status_code=403, detail="Invalid participant credential.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

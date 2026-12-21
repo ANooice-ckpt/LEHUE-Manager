@@ -28,8 +28,8 @@ services:
     restart: unless-stopped
     depends_on:
       - api
-    env_file:
-      - .env
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN before starting Caddy}
     ports:
       - "80:80"
       - "443:443"

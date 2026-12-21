@@ -235,11 +235,11 @@ def import_s0(filename: str, raw: bytes, operator: str, source_id: str = "defaul
         old_by_key: dict[str, dict[str, dict]] = {}
 
         def index_candidate(old):
-            # Keep both original and manually corrected contacts searchable.
-            original = _mapped(json.loads(old.get("s0_raw_json") or "{}"))
-            for values in (old, original):
-                for key in _stable_keys(values.get("source_seq", ""), values.get("phone", ""), values.get("wechat", ""), old.get("s0_source_id", "default")):
-                    old_by_key.setdefault(key, {})[old["candidate_uid"]] = old
+            # Raw imports remain evidence, not aliases for contacts corrected by an operator.
+            for matches in old_by_key.values():
+                matches.pop(old["candidate_uid"], None)
+            for key in _stable_keys(old.get("source_seq", ""), old.get("phone", ""), old.get("wechat", ""), old.get("s0_source_id", "default")):
+                old_by_key.setdefault(key, {})[old["candidate_uid"]] = old
 
         for old in old_rows:
             index_candidate(old)
@@ -256,10 +256,11 @@ def import_s0(filename: str, raw: bytes, operator: str, source_id: str = "defaul
                 raise ValueError(f"第 {row_number} 行的序号/联系方式对应不同候选人，整份导入已取消，请先核对")
             old = next(iter(matches.values()), {})
             if old:
-                original = _mapped(json.loads(old.get("s0_raw_json") or "{}"))
+                if old.get("s0_import_uid") and old.get("s0_source_id", "default") != source_id:
+                    raise ValueError(f"第 {row_number} 行对应来源 {old['s0_source_id']} 的已有候选人，不能改归来源 {source_id}；整份导入已取消，请核对来源及重复报名记录")
                 for field in ("phone", "wechat"):
                     incoming = _normalize_contact(mapped[field]).lower()
-                    known = {_normalize_contact(value).lower() for value in (old.get(field), original.get(field)) if value}
+                    known = {_normalize_contact(old[field]).lower()} if old.get(field) else set()
                     if incoming and known and incoming not in known:
                         raise ValueError(f"第 {row_number} 行联系方式与已有候选人冲突，整份导入已取消；请核对问卷来源 ID 和原始记录")
             candidate_uid = old.get("candidate_uid") or f"cand_{secrets.token_hex(8)}"

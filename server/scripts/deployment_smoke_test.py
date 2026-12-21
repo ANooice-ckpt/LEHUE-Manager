@@ -256,6 +256,17 @@ def run_oss_smoke(base: str, now: int) -> None:
             require(head.size_bytes == len(lighting) and head.sha256 == digest, "presigned object metadata mismatch")
 
         run_stage("OSS uploaded object HEAD", verify_head)
+        def verify_contents():
+            try:
+                downloaded = storage.download_to_temp(public_key)
+            except Exception as exc:
+                raise RuntimeError(oss_sdk_error(exc, stage="internal-sdk-get", endpoint=internal_endpoint)) from None
+            try:
+                require(hashlib.sha256(downloaded.read_bytes()).hexdigest() == digest, "OSS downloaded SHA256 mismatch")
+            finally:
+                downloaded.unlink(missing_ok=True)
+
+        run_stage("OSS downloaded object SHA256", verify_contents)
     finally:
         try:
             storage.delete(public_key)

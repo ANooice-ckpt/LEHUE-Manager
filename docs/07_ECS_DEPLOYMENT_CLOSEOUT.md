@@ -87,8 +87,14 @@ is sensitive. Lighting raw bytes are not copied; bucket/object key/SHA256/size
 references remain canonical.
 
 Restore validates ZIP structure, database checksums and SQLite integrity,
-project, format, version and exact TEST/PROD environment. It creates a rollback
-State Bundle under `restore_backups/` before replacing anything. Source
+project, format, version and exact TEST/PROD environment. Incoming credentials
+are validated before current state is replaced. Healthy current state produces a
+rollback State Bundle under `restore_backups/`. If current databases are corrupt
+or cannot be decrypted with the current key, their original files (including
+SQLite sidecars and GPS raw) are preserved in a directory with `RECOVERY_NOTE.txt`
+instead. This directory is not a restorable State Bundle; keep the original key
+and configuration for manual recovery. Export rejects a credential/key mismatch
+instead of writing a misleading bundle. Source
 credentials are decrypted and re-encrypted with the target server's existing
 Fernet key; `.env`, DOMAIN, RAM Role, bucket/endpoint configuration and
 `ADMIN_TOKEN` are never replaced. A bundle with local-only Lighting references

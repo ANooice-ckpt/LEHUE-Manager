@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,47 +12,49 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from app.core.config import settings
 from app.core.db import db, init_db
 from app.core.identity_db import init_identity_db
+from app.core.operations import monitored
+from app.modules.gps import service as gps_service
+from app.modules.acquisition_qc import service as acquisition_qc
 from app.core.test_seed import install_test_seed_if_empty
 from app.modules.gps.router import router as gps_router
 from app.modules.admin.router import router as admin_router
 from app.modules.admin.skip_preparation import router as skip_preparation_router
 from app.modules.participant.router import router as participant_router
-from app.modules.light import service as light_service
 
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
-ADMIN_APP_JS = WEB_ROOT / "app.js"
-ADMIN_TRACCAR_JS = WEB_ROOT / "admin_traccar.js"
-ADMIN_SKIP_PREPARATION_JS = WEB_ROOT / "admin_skip_preparation.js"
+ADMIN_SCRIPTS = json.loads((WEB_ROOT / "admin_scripts.json").read_text(encoding="utf-8"))
 
 
-async def _scheduled_daily_qc() -> None:
+async def _schedule(job, interval, action, *args, immediate=False):
     while True:
-        await asyncio.sleep(settings.daily_qc_interval_seconds)
+        if not immediate:
+            await asyncio.sleep(interval)
+        immediate = False
         try:
-            await asyncio.to_thread(light_service.run_daily_qc, "system:scheduler")
+            await asyncio.to_thread(monitored, job, action, *args)
         except Exception:
-            # A failed scheduled pass must not stop the API or future passes.
-            pass
+            # monitored records the failure. Continue at the normal interval.
+            continue
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if (settings.data_dir / ".restore-in-progress").exists():
+        raise RuntimeError("Interrupted restore detected. Review rollback and repeat offline restore before startup.")
     install_test_seed_if_empty()
     init_db()
     init_identity_db()
-    qc_task = None
+    tasks = [asyncio.create_task(_schedule("gps_archive", 60, gps_service.reconcile_archives, immediate=True))]
     if settings.daily_qc_interval_seconds > 0:
-        qc_task = asyncio.create_task(_scheduled_daily_qc())
+        tasks.append(asyncio.create_task(_schedule("daily_qc", settings.daily_qc_interval_seconds,
+                                                  acquisition_qc.run_daily_qc, "system:scheduler")))
     try:
         yield
     finally:
-        if qc_task:
-            qc_task.cancel()
-            try:
-                await qc_task
-            except asyncio.CancelledError:
-                pass
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(
@@ -65,16 +68,11 @@ app = FastAPI(
 
 @app.get("/admin/app.js")
 def admin_js_bundle():
-    """Serve the existing admin client plus small additive admin controls."""
-    content = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in (ADMIN_APP_JS, ADMIN_TRACCAR_JS, ADMIN_SKIP_PREPARATION_JS)
-    )
+    """Serve one ordered bundle so admin pages need no frontend build step."""
+    content = "\n;\n".join((WEB_ROOT / name).read_text(encoding="utf-8") for name in ADMIN_SCRIPTS)
     return Response(content=content, media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
-# Keep this route ahead of the admin router's original /admin/app.js route so the
-# additive admin controls are included without changing the existing large client.
 app.include_router(gps_router)
 app.include_router(admin_router)
 app.include_router(skip_preparation_router)

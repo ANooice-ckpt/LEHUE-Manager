@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from app.core import config
@@ -14,6 +16,15 @@ from app.core.oss_client import oss_bucket
 class LightObjectHead:
     size_bytes: int
     sha256: str = ""
+    modified_at_utc: str = ""
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _safe_key(object_key: str) -> str:
@@ -43,8 +54,11 @@ class LocalLightStorage:
         destination = self._path(object_key)
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(f".{destination.name}.part")
-        shutil.copyfile(source_path, temporary)
-        temporary.replace(destination)
+        try:
+            shutil.copyfile(source_path, temporary)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
         return self.head(object_key)
 
     def download_to_temp(self, object_key: str) -> Path:
@@ -75,7 +89,8 @@ class OSSLightStorage:
 
     def save(self, source_path: Path, object_key: str) -> LightObjectHead:
         key = _safe_key(object_key)
-        self.bucket.put_object_from_file(key, str(source_path))
+        digest = file_sha256(source_path)
+        self.bucket.put_object_from_file(key, str(source_path), headers={"x-oss-meta-sha256": digest})
         return self.head(key)
 
     def download_to_temp(self, object_key: str) -> Path:
@@ -93,9 +108,12 @@ class OSSLightStorage:
 
     def head(self, object_key: str) -> LightObjectHead:
         result = self.bucket.head_object(_safe_key(object_key))
+        modified = getattr(result, "last_modified", None)
         return LightObjectHead(
             size_bytes=int(result.content_length),
             sha256=str(result.headers.get("x-oss-meta-sha256") or "").lower(),
+            modified_at_utc=(datetime.fromtimestamp(modified, timezone.utc).isoformat().replace("+00:00", "Z")
+                             if modified is not None else ""),
         )
 
     def presign_put(self, object_key: str, sha256: str, expires_seconds: int) -> dict:

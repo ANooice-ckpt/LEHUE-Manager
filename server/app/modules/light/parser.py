@@ -1,0 +1,380 @@
+"""Read only the fields needed for acquisition QC. Keep canonical files untouched."""
+from __future__ import annotations
+
+import csv
+import math
+import re
+import statistics
+import zipfile
+from datetime import date, datetime, timedelta
+from itertools import chain, islice
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zoneinfo import ZoneInfo
+
+EXPECTED_SAMPLES = 7200
+VALID_THRESHOLD_PCT = 90.0
+PARSER_VERSION = "light-v5"
+ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".txt"}
+CONTENT_DATE_WARNING = "文件已收到，但记录时间似乎与本实验日不符，请确认是否选错文件并重新上传"
+TIME_LABELS = ("modify time", "modified time", "record time", "recorded time", "date time", "datetime", "timestamp", "time")
+
+
+def _to_float(value):
+    if value is None:
+        return None
+    text = str(value).strip().replace(",", "")
+    if not text or text.lower() in {"nan", "none", "null", "--", "-"}:
+        return None
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _is_saturated(value) -> bool:
+    return str(value or "").strip().lower() in {"yes", "true", "1", "y", "saturate", "saturated", "sat", "饱和", "是"}
+
+
+_NS = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+
+def _excel_date_styles(zf: zipfile.ZipFile) -> tuple[datetime, set[str]]:
+    """Only convert serials when the workbook explicitly declares a date style."""
+    epoch = datetime(1899, 12, 30)
+    if "xl/workbook.xml" in zf.namelist():
+        workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+        props = workbook.find("a:workbookPr", _NS)
+        if props is not None and props.get("date1904", "").lower() in {"1", "true"}:
+            epoch = datetime(1904, 1, 1)
+    if "xl/styles.xml" not in zf.namelist():
+        return epoch, set()
+    styles = ET.fromstring(zf.read("xl/styles.xml"))
+    formats = {"14", "15", "16", "17", "22"}
+    for fmt in styles.findall("a:numFmts/a:numFmt", _NS):
+        code = re.sub(r'"[^"]*"|\[[^]]*\]', "", fmt.get("formatCode", "")).lower()
+        if "y" in code and "d" in code:
+            formats.add(fmt.get("numFmtId"))
+    indices = {str(i) for i, style in enumerate(styles.findall("a:cellXfs/a:xf", _NS))
+               if style.get("numFmtId") in formats}
+    return epoch, indices
+
+
+def _xml_items(zf: zipfile.ZipFile, name: str, item: str):
+    tag = f"{{{_NS['a']}}}{item}"
+    with zf.open(name) as stream:
+        for _, element in ET.iterparse(stream, events=("end",)):
+            if element.tag == tag:
+                yield element
+                element.clear()
+
+
+def _xlsx_col_index(ref: str) -> int:
+    match = re.match(r"([A-Z]+)", ref or "")
+    if not match:
+        return 0
+    result = 0
+    for char in match.group(1):
+        result = result * 26 + ord(char) - 64
+        if result > 16384:
+            raise ValueError("XLSX column is outside the worksheet")
+    return result - 1
+
+
+def _rows_from_xlsx(path: Path):
+    ns = _NS
+    with zipfile.ZipFile(path) as zf:
+        epoch, date_styles = _excel_date_styles(zf)
+        shared = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            shared = ["".join(node.text or "" for node in item.findall(".//a:t", ns))
+                      for item in _xml_items(zf, "xl/sharedStrings.xml", "si")]
+        sheets = sorted(name for name in zf.namelist() if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"))
+        for sheet in sheets:
+            for row in _xml_items(zf, sheet, "row"):
+                values: dict[int, str] = {}
+                for cell in row.findall("a:c", ns):
+                    index = _xlsx_col_index(cell.attrib.get("r", ""))
+                    value = ""
+                    scalar = cell.find("a:v", ns)
+                    inline = cell.find("a:is", ns)
+                    if scalar is not None:
+                        value = scalar.text or ""
+                        if cell.attrib.get("t") == "s":
+                            try:
+                                value = shared[int(value)]
+                            except (IndexError, ValueError):
+                                pass
+                        elif cell.get("t", "n") == "n" and cell.get("s", "0") in date_styles:
+                            serial = _to_float(value)
+                            if serial is not None and 1 <= serial < 100000:
+                                value = (epoch + timedelta(milliseconds=round(serial * 86400000))).isoformat()
+                    elif inline is not None:
+                        value = "".join((node.text or "") for node in inline.findall(".//a:t", ns))
+                    values[index] = str(value).strip()
+                if values:
+                    yield [values.get(index, "") for index in range(max(values) + 1)]
+
+
+def _read_records(path: Path, suffix: str) -> list[dict]:
+    if suffix == ".xlsx":
+        return _extract_records(_rows_from_xlsx(path))
+    last_error: Exception | None = None
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16", "big5"):
+        try:
+            with path.open("r", encoding=encoding, newline="") as handle:
+                sample = handle.read(4096)
+                handle.seek(0)
+                try:
+                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
+                except csv.Error:
+                    dialect = csv.excel
+                return _extract_records(csv.reader(handle, dialect))
+        except (UnicodeError, csv.Error) as exc:
+            last_error = exc
+    raise ValueError(f"CSV/TXT 编码或格式无法读取：{last_error}")
+
+
+def _label(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+_WAVELENGTH = re.compile(r"^(?:wavelength|wl|spd|光谱|波长)?[ _-]*(\d{3,4}(?:\.\d+)?)\s*(?:nm|纳米)?$", re.I)
+_SPECTRUM = ("spectrum", "spectral", "spd", "光谱", "光谱数据")
+_MIN_SPECTRAL_CHANNELS = 16
+
+
+def _wavelength(label: str) -> float | None:
+    match = _WAVELENGTH.fullmatch(label)
+    if match and 250 <= (value := float(match[1])) <= 1100:
+        return value
+    return None
+
+
+def _spectral_columns(row: list[str]) -> tuple[int, ...]:
+    # A structural check, not a claim about calibration or instrument resolution.
+    # Isolated wavelength summaries (e.g. blue and red peaks) are not a spectrum.
+    columns = {w: i for i, cell in enumerate(row) if (w := _wavelength(cell.strip())) is not None}
+    return tuple(columns.values()) if len(columns) >= _MIN_SPECTRAL_CHANNELS else ()
+
+
+def _has_spectrum(values: list[str], columns) -> bool:
+    return bool(columns) and all(i < len(values) and _to_float(values[i]) is not None for i in columns)
+
+
+def _extract_repeated_records(rows) -> list[dict]:
+    records: list[dict] = []
+    current: dict = {}
+    saw_repeated_marker = False
+    wavelengths: set[float] = set()
+    spectral_columns = ()
+
+    def finish() -> None:
+        nonlocal current, spectral_columns
+        if current and ("photopic" in current or "melanopic" in current or "modify_time" in current):
+            if len(wavelengths) >= _MIN_SPECTRAL_CHANNELS:
+                current["spectrum"] = True
+            records.append(current)
+        current = {}
+        wavelengths.clear()
+        spectral_columns = ()
+
+    for row in rows:
+        if not row:
+            continue
+        key = _label(row[0])
+        value = row[1] if len(row) > 1 else ""
+        if key == "file name":
+            saw_repeated_marker = True
+            if current and ("photopic" in current or "melanopic" in current or "modify_time" in current):
+                finish()
+            current = {"file_name": value}
+        elif key in TIME_LABELS:
+            saw_repeated_marker = True
+            if current and ("modify_time" in current or "photopic" in current or "melanopic" in current):
+                finish()
+            current["modify_time"] = value
+        elif key == "is saturate":
+            current["saturate"] = value
+        elif key == "photopic lux":
+            current["photopic"] = _to_float(value)
+        elif key == "melanopic":
+            current["melanopic"] = _to_float(value)
+        elif len(row) >= _MIN_SPECTRAL_CHANNELS:
+            if key.startswith(("wavelength", "波长")) or _wavelength(key) is not None:
+                spectral_columns = _spectral_columns(row)
+            elif spectral_columns:
+                current["spectrum"] = _has_spectrum(row, spectral_columns)
+            elif key.startswith(_SPECTRUM) and len(row) > _MIN_SPECTRAL_CHANNELS:
+                current["spectrum"] = _has_spectrum(row, range(1, len(row)))
+        elif (wavelength := _wavelength(key)) is not None and _to_float(value) is not None:
+            wavelengths.add(wavelength)
+    finish()
+    if not saw_repeated_marker:
+        return []
+    return [record for record in records if "photopic" in record or "melanopic" in record]
+
+
+def _extract_records(rows) -> list[dict]:
+    # Keep just the format probe and projected fields. A full spectrum export may
+    # contain millions of cells that are never used again after structural QC.
+    rows = iter(rows)
+    probe = list(islice(rows, 80))
+    for index, row in enumerate(probe):
+        labels = [_label(value) for value in row]
+        if "photopic lux" not in labels or "melanopic" not in labels:
+            continue
+        photo_index = labels.index("photopic lux")
+        melanopic_index = labels.index("melanopic")
+        saturated_index = labels.index("is saturate") if "is saturate" in labels else -1
+        time_index = next((labels.index(label) for label in TIME_LABELS if label in labels), -1)
+        spectral_columns = _spectral_columns(labels)
+        records: list[dict] = []
+        for values in chain(probe[index + 1:], rows):
+            if not any(str(value).strip() for value in values):
+                continue
+            record = {
+                "photopic": _to_float(values[photo_index] if photo_index < len(values) else None),
+                "melanopic": _to_float(values[melanopic_index] if melanopic_index < len(values) else None),
+                "spectrum": _has_spectrum(values, spectral_columns),
+            }
+            if saturated_index >= 0:
+                record["saturate"] = values[saturated_index] if saturated_index < len(values) else ""
+            if time_index >= 0:
+                record["modify_time"] = values[time_index] if time_index < len(values) else ""
+            records.append(record)
+        return records
+    return _extract_repeated_records(chain(probe, rows))
+
+
+def _stats(values: list[float]) -> tuple[float | None, float | None, float | None]:
+    if not values:
+        return None, None, None
+    return round(sum(values) / len(values), 3), round(float(statistics.median(values)), 3), round(max(values), 3)
+
+
+def _record_date(value: str) -> date | None:
+    text = str(value or "").strip()
+    match = re.search(r"(?<!\d)(20\d{2})[-/.:](\d{1,2})[-/.:](\d{1,2})(?!\d)", text)
+    if not match:
+        match = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", text)
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _record_datetime(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    normalized = text.replace("/", "-")
+    for candidate in (normalized, normalized.replace(".", "-", 2)):
+        try:
+            return datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    match = re.search(r"(20\d{2})[-:](\d{1,2})[-:](\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?", text)
+    if not match:
+        return None
+    try:
+        values = [int(value or 0) for value in match.groups()]
+        return datetime(*values)
+    except ValueError:
+        return None
+
+
+def _record_time_range(parsed: set[datetime]) -> tuple[str, str, float | None]:
+    if not parsed:
+        return "", "", None
+    start, end = min(parsed), max(parsed)
+    return start.isoformat(), end.isoformat(), round((end - start).total_seconds() / 60, 1)
+
+
+def _content_date_warning(parsed_dates: set[date], date_local: str) -> str:
+    if not date_local or not parsed_dates:
+        return ""
+    experiment_day = date.fromisoformat(date_local)
+    # A normal 20-hour record starts on its assigned day and may cross midnight.
+    # Merely overlapping the following day must not make it that day's record.
+    return CONTENT_DATE_WARNING if (
+        min(parsed_dates) != experiment_day
+        or max(parsed_dates) > experiment_day + timedelta(days=1)
+    ) else ""
+
+
+def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: str, require_spectrum: bool) -> dict:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise ValueError("Lighting 只支持 .csv、.xlsx 或 .txt")
+    records = _read_records(path, suffix)
+    zone = ZoneInfo(study_timezone)
+    has_clock = any("modify_time" in r for r in records)
+    has_saturation = any("saturate" in r for r in records)
+    dates: set[date] = set()
+    timestamps: set[datetime] = set()
+    valid_times: set[datetime] = set()
+    spectral_times: set[datetime] = set()
+    total = len(records)
+    photopic_values: list[float] = []
+    melanopic_values: list[float] = []
+    saturated = 0
+    for record in records:
+        raw_time = record.get("modify_time")
+        when = _record_datetime(raw_time)
+        if when is not None:
+            if when.tzinfo is not None:
+                when = when.astimezone(zone).replace(tzinfo=None)
+            dates.add(when.date())
+            timestamps.add(when)
+        elif (day := _record_date(raw_time)) is not None:
+            # A damaged time of day must not hide a readable calendar conflict.
+            dates.add(day)
+        is_saturated = _is_saturated(record.get("saturate"))
+        saturated += int(is_saturated)
+        photopic = record.get("photopic")
+        melanopic = record.get("melanopic")
+        if photopic is not None and melanopic is not None and not is_saturated:
+            if when is not None and record.get("spectrum"):
+                spectral_times.add(when)
+            if has_clock and (when is None or when in valid_times):
+                continue
+            if when is not None:
+                valid_times.add(when)
+            photopic_values.append(photopic)
+            melanopic_values.append(melanopic)
+    valid = len(photopic_values)
+    valid_pct = round(valid / EXPECTED_SAMPLES * 100, 1)
+    quality = "unreadable" if total <= 0 else "valid" if valid * 100 >= EXPECTED_SAMPLES * VALID_THRESHOLD_PCT else "insufficient"
+    photo_mean, photo_median, photo_max = _stats(photopic_values)
+    melanopic_mean, melanopic_median, melanopic_max = _stats(melanopic_values)
+    record_start, record_end, coverage_minutes = _record_time_range(timestamps)
+    warning = _content_date_warning(dates, date_local)
+    if not warning:
+        if not has_clock and (require_spectrum or not has_saturation):
+            warning = "未识别到记录时间，请核对是否上传了完整的设备原始文件"
+        elif has_clock and not timestamps:
+            warning = "未能解析记录时间，请联系主试核对原始格式"
+        elif require_spectrum and len(spectral_times) * 100 < EXPECTED_SAMPLES * VALID_THRESHOLD_PCT:
+            warning = "未识别到足量带光谱的有效记录，请核对完整原始文件或联系主试复核格式"
+    return {
+        "records_expected": EXPECTED_SAMPLES,
+        "records_total": total,
+        "records_valid": valid,
+        "records_saturated": saturated,
+        "valid_pct": valid_pct,
+        "quality": quality,
+        "photopic_mean": photo_mean,
+        "photopic_median": photo_median,
+        "photopic_max": photo_max,
+        "melanopic_mean": melanopic_mean,
+        "melanopic_median": melanopic_median,
+        "melanopic_max": melanopic_max,
+        "record_start": record_start,
+        "record_end": record_end,
+        "coverage_minutes": coverage_minutes,
+        "parse_error": warning if total else "未识别到 Photopic Lux / Melanopic 光谱记录",
+    }

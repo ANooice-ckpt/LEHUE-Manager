@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### 2026-12-13 现场中断与操作纠错
+
+- 区分提前结束、立即退出和强制结题。新增按人或按日暂停催补，保留真实缺项。提前结束涉及后续已有资料时需再次核对日期。
+- 主试表单核对记录版本，防止覆盖其他主试的操作。多套设备分别回收，旧页面不能确认下一次发放的归还。
+- 迟到教学定位、未来时间、旧教学原件、放弃后的错日重传、问卷多标签冲突分别处理。详见 [现场操作说明](docs/10_FIELD_INTERRUPTION_HANDLING.md)。
+
+### 2026-12-12 采集可靠性与模块整理
+
+- 共用实验日程和教学判定，锁定按计划结束的最后暴露日。增加外部 S1 核对留痕、换机历史冲突检查和发放时的仪器序列号。
+- Lighting 升级为 `light-v5`，校验时间、样本与光谱，隔离直传暂存和正式原件。支持继续确认、记录原因后停止跟进和同文件重试。
+- GPS 归档可补写，保留无效事件及冲突提示。新增教学标记、覆盖统计缓存、问卷回执与加密草稿，以及后台任务结果。
+- State Bundle 为两库和 GPS 归档取一致快照，校验关联和文件摘要，支持可选 OSS 原件核验及离线恢复中断后重试。
+- 拆分候选、日程、设备、GPS 归档、光谱解析、每日核查和主试端脚本。升级限制和验收见 [运行说明](docs/09_ROBUSTNESS_AND_RECOVERY.md)。
+
+- Fix the pre-freeze P1 device flows: require an explicit physical disposition when cancelling preparation, synchronize cancelled-participant returns without overwriting a newer assignment, allow returned faulty packs to enter repair/disabled directly, and prefill/preserve device serials during edits.
+- Record actual replacement date/time separately from registration time; reject future and inverted handovers and preserve both devices' use on the handover day.
+- Require newly recorded, timely GPS teaching points; show readable short Lighting tests as passed. Stop new-recording prompts after the planned final day even before Admin ends exposure, and expose older missing tasks in a dated, collapsed Portal section.
+- Make identical questionnaire retries return the original submission without overwriting answers; preserve success when the following Portal refresh fails. Normal closeout now checks final questionnaires/Lighting and pending uploads; forced closeout records unresolved items and warns that further submissions will be sealed.
+- Fix candidate action filtering and bind contact actions to candidate UID. Reject cross-source S0 reassignment and stop matching manually corrected contacts through stale raw-import aliases.
+- Validate backup credential decryptability, validate incoming state before touching current state, and preserve unusable current databases as a clearly marked raw directory when creating a normal rollback is impossible. Apply backup bucket isolation checks to local Lighting configurations too.
+- Label first-day GPS boundary-only shortfalls for operator review and exclude them from participant contact reminders; keep the complete-day count and the 7200 / 6480 Lighting standard unchanged.
+
 - Close three further pre-freeze P0 gaps: a Lighting raw file cannot complete two study days, a candidate cannot receive a second participant ID, and ordinary date edits cannot reopen ended exposure. Preserve same-day upload retries, clearly wrong-day raw evidence and correct-day resubmission, and extensions made before exposure ends.
 - Lock ended-exposure dates in Admin while retaining notes/RA edits; omit disabled dates from edit requests. Candidate binding constraints preserve historical conflicts for manual review instead of merging or deleting research records.
 - Fixed pre-freeze P0 failures: explicit questionnaire dates survive closeout and restart; final morning opens the next day and missing evening remains fillable. Legacy morning migration runs only when adding the missing calendar column.

@@ -8,54 +8,20 @@ import zipfile
 from pathlib import Path
 
 
-def test_admin_field_ui_keeps_running_cards_groups_qc_and_defaults_ra():
-    web_dir = Path(__file__).parents[1] / "app" / "web"
-    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
-    style_css = (web_dir / "style.css").read_text(encoding="utf-8")
+def test_admin_bundle_has_one_route_and_one_renderer_per_table(monkeypatch, tmp_path):
+    *_, main = _reload_stack(monkeypatch, str(tmp_path))
+    from fastapi.testclient import TestClient
 
-    assert "$('pRa').value=me.username||''" in app_js
-    assert "subject.status!=='running'" in app_js
-    assert "subject.gps_last_received_at_utc" in app_js
-    assert "actions.querySelector('[data-onboarding]')" in app_js
-    assert "className='qc-date-group'" in app_js
-    assert ".qc-date-group td" in style_css
-
-
-def test_subject_list_filters_keep_id_bound_actions_and_use_consolidated_flows():
-    web_dir = Path(__file__).parents[1] / "app" / "web"
-    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
-    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
-
-    assert '<option value="all" selected>全部状态</option>' in index_html
-    assert 'data-participant-id="${esc(x.participant_id)}"' in app_js
-    assert 'data-end-study="${esc(x.participant_id)}"' in app_js
-    assert "data-end-study" in app_js and "openEndStudy(b.dataset.endStudy)" in app_js
-    assert 'id="editReplaceDeviceBtn"' in index_html
-    assert 'id="endStudyType"' in index_html
-    assert '提前终止（被试退出等）' in index_html
-    final_renderer = app_js[app_js.rfind("renderSubjectRows=function()") :]
-    assert "data-complete" not in final_renderer
-    assert "terminateSubject" not in final_renderer
-
-
-def test_configuration_card_consolidates_credentials_and_running_progress():
-    web_dir = Path(__file__).parents[1] / "app" / "web"
-    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
-    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
-    style_css = (web_dir / "style.css").read_text(encoding="utf-8")
-
-    assert 'id="credentialDialog"' not in index_html
-    assert 'id="onboardingFacts"' not in index_html
-    assert 'id="credGpsRotate"' in index_html
-    assert 'id="credPortalRotate"' in index_html
-    assert "function studyProgress(subject)" in app_js
-    assert "subject.status!=='running'" in app_js
-    assert "row.cells[3].innerHTML=studyProgress(subject)" in app_js
-    final_renderer = app_js[app_js.rfind("const progressRenderSubjectRows") :]
-    assert "subject?.status!=='running'" in final_renderer
-    assert "actions.querySelector('[data-onboarding]')" in final_renderer
-    assert "button.textContent='配置卡'" in final_renderer
-    assert ".study-progress-track" in style_css
+    with TestClient(main.app) as client:
+        script = client.get("/admin/app.js")
+        assert script.status_code == 200
+        assert script.headers["cache-control"] == "no-store"
+        assert script.text.count("function renderSubjectRows(") == 1
+        assert script.text.count("function renderDailyQc(") == 1
+        assert "skipPreparationTest" in script.text
+        assert "renderSubjectRows=" not in script.text
+        assert "renderDailyQc=" not in script.text
+        assert sum(route.path == "/admin/app.js" for route in main.app.routes) == 1
 
 
 def _reload_stack(monkeypatch, td: str, domain: str = "localhost"):
@@ -247,11 +213,20 @@ def test_web_admin_flow(monkeypatch):
             assert client.get('/admin/vendor/leaflet.css').status_code == 200
             assert client.get('/admin/vendor/leaflet.js').status_code == 200
 
+            gps_headers = {'Authorization': 'Basic ' + base64.b64encode(f'001:{rotated_gps}'.encode()).decode()}
+            point = {'_type':'location','_id':'saved-fix','tst':1788393600,'lat':39,'lon':116}
+            assert client.post('/api/v1/gps/owntracks', json=point, headers=gps_headers).is_success
+            raw_path, = config.settings.raw_archive_dir.glob("*.jsonl")
+            assert json.loads(raw_path.read_bytes())["payload"] == point
+
             with dbmod.db() as conn:
                 conn.execute("UPDATE study_subjects SET final_end='2026-09-15',awaiting_final_morning=1 WHERE participant_id='001'")
                 conn.execute("UPDATE device_packs SET status='returning' WHERE pack_id='D01'")
                 conn.execute("INSERT INTO questionnaire_responses(participant_id,date_local,study_day,form_key,answers_json,submitted_at_utc) VALUES('001','2026-09-15',15,'morning','{}','now')")
                 conn.execute("INSERT INTO questionnaire_responses(participant_id,date_local,study_day,form_key,answers_json,submitted_at_utc) VALUES('001','2026-09-15',15,'s2','{}','now')")
+                conn.execute("INSERT INTO questionnaire_responses(participant_id,date_local,study_day,form_key,answers_json,submitted_at_utc) VALUES('001','2026-09-15',15,'evening','{}','now')")
+            import app.modules.light.service as light
+            light.store_upload('001', '2026-09-15', 'day.csv', b'Photopic Lux,Melanopic,Is Saturate\n' + b'100,80,No\n' * 7200, 'pi')
             completed = client.post('/api/v1/web/subjects/001/complete', json={}, headers=h)
             assert completed.status_code == 200 and completed.json()['status'] == 'completed'
             assert client.post('/api/v1/web/subjects/001/complete', json={}, headers=h).status_code == 400
@@ -266,26 +241,24 @@ def test_web_admin_flow(monkeypatch):
             portal_state = client.get(f'/api/v1/portal/{portal_token}')
             assert portal_state.status_code == 200 and portal_state.json()['read_only'] is True
             assert portal_state.json()['owntracks']['available'] is False
-            gps_headers = {'Authorization': 'Basic ' + base64.b64encode(f'001:{rotated_gps}'.encode()).decode()}
             assert client.post('/api/v1/gps/owntracks', json={'_type':'location','_id':'after-complete','tst':1786276022,'lat':1,'lon':1}, headers=gps_headers).status_code == 403
 
-            raw_path = config.settings.raw_archive_dir / '2026-08-11.jsonl'
-            raw_path.parent.mkdir(parents=True, exist_ok=True)
-            raw_path.write_text('{"_type":"location"}\n', encoding='utf-8')
             backup = client.get('/api/v1/web/backup')
             assert backup.status_code == 200
             with zipfile.ZipFile(io.BytesIO(backup.content)) as zf:
                 assert {'lehue.sqlite3', 'lehue_identity.sqlite3', 'manifest.json'} <= set(zf.namelist())
-                assert 'gps_raw/2026-08-11.jsonl' in zf.namelist()
+                assert zf.read('gps_raw/' + raw_path.name) == raw_path.read_bytes()
 
             import app.modules.admin.backup as backup_service
             importlib.reload(backup_service)
             archive_text, temp_dir_text = backup_service.create_system_backup(include_gps_raw=True)
             try:
                 with zipfile.ZipFile(archive_text) as zf:
-                    assert 'gps_raw/2026-08-11.jsonl' in zf.namelist()
+                    assert zf.read('gps_raw/' + raw_path.name) == raw_path.read_bytes()
             finally:
                 shutil.rmtree(temp_dir_text)
+            raw_path.write_text('{"_type":"location"}\n', encoding='utf-8')
+            assert client.get('/api/v1/web/backup').status_code == 409
 
             with idb.identity_db() as conn:
                 conn.execute("UPDATE candidates SET name='changed-after-bundle' WHERE candidate_uid=?", (cuid,))

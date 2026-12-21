@@ -65,8 +65,10 @@ def test_final_morning_keeps_explicit_day_and_is_not_available_early(monkeypatch
     _clock(monkeypatch, portal, "2026-09-15T08:00:00")
     final = portal.submit_questionnaire(token, "morning", MORNING, "2026-09-14")
     assert final["study_day"] == 14 and final["calendar_date_local"] == "2026-09-15"
+    retry = portal.submit_questionnaire(token, "morning", MORNING, "2026-09-14")
+    assert retry["duplicate"] and retry["submitted_at_utc"] == final["submitted_at_utc"]
     with pytest.raises(ValueError, match="已经提交"):
-        portal.submit_questionnaire(token, "morning", MORNING, "2026-09-14")
+        portal.submit_questionnaire(token, "morning", {**MORNING, "wake_time": "08:00"}, "2026-09-14")
     for _ in range(2):
         dbmod.init_db()
     with dbmod.db() as conn:
@@ -146,6 +148,7 @@ def test_morning_lighting_target_stays_yesterday_and_keeps_7200(monkeypatch, tmp
     token = portal.generate_portal_token("001")
     for clock in ("2026-09-12T08:00:00", "2026-09-12T20:00:00"):
         _clock(monkeypatch, portal, clock)
+        _clock(monkeypatch, svc, clock)
         state = portal.portal_state(token)
         assert state["lighting"]["date_local"] == "2026-09-11"
         assert all(d["lighting"] == "not_due" for d in state["progress"]["days"] if d["date_local"] == "2026-09-12")

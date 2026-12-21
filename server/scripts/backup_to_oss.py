@@ -13,6 +13,7 @@ if str(SERVER_DIR) not in sys.path:
 
 from app.core.config import settings  # noqa: E402
 from app.core.oss_client import oss_bucket  # noqa: E402
+from app.core.operations import monitored  # noqa: E402
 from app.core.state_bundle import create_temporary_state_bundle  # noqa: E402
 
 
@@ -34,4 +35,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    monitored("oss_backup", main)

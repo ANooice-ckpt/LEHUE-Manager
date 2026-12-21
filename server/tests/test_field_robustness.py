@@ -79,10 +79,9 @@ def test_portal_charge_and_morning_reminders_are_non_gate(monkeypatch):
 
         with TestClient(main.app, base_url="http://127.0.0.1:8085") as client:
             state = client.get(f"/api/v1/portal/{token}").json()
-            assert state["field_reminders"]["morning_restart"]["show"] is True
             assert state["field_reminders"]["morning_restart"]["completed"] is True
             charge = state["field_reminders"]["evening_charge"]
-            assert charge["show"] is True
+            assert charge["show"] != state["field_reminders"]["morning_restart"]["show"]
             assert "confirmed" not in charge and "date_local" not in charge
 
 
@@ -111,21 +110,22 @@ def test_running_device_replacement_preserves_history(monkeypatch):
 
             occupied = client.post(
                 "/api/v1/web/subjects/001/replace-device",
-                json={"pack_id": "D12", "effective_date": "2026-09-07", "reason": "fault"},
+                json={"pack_id": "D12", "effective_date": "2026-09-07", "effective_time": "09:30", "reason": "fault"},
                 headers=headers,
             )
             assert occupied.status_code == 400
             changed = client.post(
                 "/api/v1/web/subjects/001/replace-device",
-                json={"pack_id": "D11", "effective_date": "2026-09-07", "reason": "Lighting fault"},
+                json={"pack_id": "D11", "effective_date": "2026-09-07", "effective_time": "09:30", "reason": "Lighting fault"},
                 headers=headers,
             )
             assert changed.status_code == 200
             history = sorted(client.get("/api/v1/web/device-assignments?participant_id=001").json(), key=lambda row: row["effective_from_date"])
             assert [(row["pack_id"], row["effective_from_date"], row["effective_to_date"]) for row in history] == [
-                ("D03", "2026-09-01", "2026-09-06"),
+                ("D03", "2026-09-01", "2026-09-07"),
                 ("D11", "2026-09-07", ""),
             ]
+            assert history[0]["effective_to_utc"] == history[1]["effective_from_utc"] == "2026-09-07T01:30:00Z"
             devices = {row["pack_id"]: row for row in client.get("/api/v1/web/devices").json()}
             assert devices["D03"]["status"] == "returning"
             assert devices["D11"]["status"] == "in_use" and devices["D11"]["current_participant_id"] == "001"
