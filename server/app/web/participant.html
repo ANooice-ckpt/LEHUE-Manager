@@ -77,7 +77,7 @@
     <div class="more-grid"><button id="studyEntry" class="more-entry"><span class="entry-arrow">›</span><strong>实验信息与帮助</strong></button></div>
   </section>
   <section id="formView" class="card hidden"><div class="form-head"><div><div class="meta">Daily Questionnaire</div><h1 id="formTitle" style="font-size:24px"></h1><p class="subtitle" id="formDesc"></p></div><button id="backBtn" class="back">返回</button></div><div id="formScope" class="time-scope"></div><div id="formDraftNotice" class="portal-note" role="status"></div><div id="questions"></div><div id="formError" class="error"></div><button id="submitBtn" class="submit">提交本次记录</button></section>
-  <section id="lightView" class="card hidden"><div class="form-head"><div><div class="meta">Lighting Data</div><h1 style="font-size:24px">上传光照记录</h1><p class="subtitle">选择设备导出的原始 CSV、XLSX 或 TXT 文件。选择对应实验日的原始文件；文件名若包含被试编号和实验日期，必须与任务一致。</p></div><button id="lightBackBtn" class="back">返回</button></div><div id="lightScope" class="time-scope"></div><div class="upload-fields"><label>实验日<strong id="lightDateText"></strong><input id="lightDate" type="hidden"></label><label>Lighting 原始文件<input id="lightFile" type="file" accept=".csv,.xlsx,.txt"></label></div><div id="lightError" class="error"></div><button id="lightSubmitBtn" class="submit">上传并检查</button></section>
+  <section id="lightView" class="card hidden"><div class="form-head"><div><div class="meta">Lighting Data</div><h1 style="font-size:24px">上传光照记录</h1><p class="subtitle">选择设备导出的原始 CSV、XLSX 或 TXT 文件。选择对应实验日的原始文件；文件名若包含被试编号和实验日期，必须与任务一致。</p></div><button id="lightBackBtn" class="back">返回</button></div><div id="lightScope" class="time-scope"></div><div id="lightWaiting" class="more-grid"></div><div class="upload-fields"><label>实验日<strong id="lightDateText"></strong><input id="lightDate" type="hidden"></label><label>Lighting 原始文件<input id="lightFile" type="file" accept=".csv,.xlsx,.txt"></label></div><div id="lightNotice" role="status"></div><div id="lightError" role="alert" class="error"></div><button id="lightSubmitBtn" class="submit">上传并检查</button></section>
   <p class="footer">数据持续汇入 LEHUE 研究系统 · 如有异常请联系研究团队</p>
 </main>
 <dialog id="studyDialog"><div class="dialog-body"><div class="dialog-head"><div><div class="meta">My Study</div><h2>我的实验 / 帮助与设置</h2></div><button class="dialog-close" data-close-dialog="studyDialog">×</button></div><div id="studyFacts" class="cohort-stats"></div><div id="studyHelp"></div>
@@ -102,7 +102,7 @@ function showHome(){
   $('lightView').classList.add('hidden');
   $('home').classList.remove('hidden');
 }
-function lightText(x){if(x.is_test&&x.test_passed)return ['教学测试通过 · 已收到可解析文件','done','✓'];if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
+function lightText(x){if(x.waiting?.length)return [x.status==='done'?'已有合格原件 · 另有上传待确认':'上传待确认 · 点此继续','','!'];if(x.is_test&&x.test_passed)return ['教学测试通过 · 已收到可解析文件','done','✓'];if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
 function formTask(f){const enabled=state.status==='running'&&!f.completed&&(f.study_day>0||f.key==='s2'),label=f.key==='morning'?'晨间问卷':f.key==='evening'?'睡前问卷':f.title,kind=!enabled?'disabled':f.is_makeup?'makeup':'primary',code=f.key==='morning'?'晨':f.key==='evening'?'晚':f.key.toUpperCase();return `<button class="task ${f.completed?'done':kind}" data-form="${esc(f.task_id)}" ${enabled?'':'disabled'}><span class="code">${code}</span><span><div class="name">${esc(label)}</div><div class="desc">${f.completed?'已完成 · ':''}${esc(f.time_scope.range)}${f.study_day?` · ${esc(f.experiment_date_local)} · Day ${f.study_day}`:''}</div></span><span class="right">${f.completed?'✓':'›'}</span></button>`}
 function lightTask(x){const enabled=state.status==='running',[text,style,right]=lightText(x),kind=!enabled?'disabled':x.is_makeup?'makeup':style||'primary';return `<button class="task ${kind}" data-lighting="${esc(x.date_local)}" ${enabled?'':'disabled'}><span class="code">光</span><span><div class="name">Lighting 上传</div><div class="desc">${esc(text)} · ${esc(x.date_local)}${x.study_day?` · Day ${x.study_day}`:''}</div></span><span class="right">${right}</span></button>`}
 function updateClock(){if(!state)return;const now=new Date(),zone=state.study_timezone||'Asia/Shanghai';$('clockDate').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'long',day:'numeric',weekday:'long'}).format(now);$('clockTime').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(now)}
@@ -409,9 +409,116 @@ async function submitForm(){
     $('backBtn').disabled=false;
   }
 }
-function openLighting(dateLocal){currentLighting=(state.lighting_tasks||[state.lighting]).find(x=>x.date_local===dateLocal);if(!currentLighting)return;const scope=currentLighting.time_scope;$('home').classList.add('hidden');$('lightView').classList.remove('hidden');$('lightDate').value=currentLighting.date_local;$('lightDateText').textContent=`${currentLighting.date_local} · Day ${currentLighting.study_day}`;$('lightScope').innerHTML=`<strong>${esc(currentLighting.title||'Lighting 光照记录')} · ${esc(scope.range)}</strong><span>${esc(scope.explanation)}</span>`;$('lightFile').value='';$('lightError').textContent=''}
-async function fileSha256(file){const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('')}
-async function submitLighting(){const file=$('lightFile').files[0];if(!file||!currentLighting){$('lightError').textContent='请选择 Lighting 原始文件';return}$('lightSubmitBtn').disabled=true;$('lightError').textContent='';try{const date=currentLighting.date_local;if(currentLighting.direct_upload){$('lightSubmitBtn').textContent='正在校验文件…';const sha256=await fileSha256(file),base=`/api/v1/portal/${encodeURIComponent(token)}/lighting/direct`,prepared=await api(base,{method:'POST',body:JSON.stringify({date_local:date,filename:file.name,size_bytes:file.size,sha256})});if(prepared.status!=='qc'&&!prepared.uploaded){$('lightSubmitBtn').textContent='正在直传 OSS…';const uploaded=await fetch(prepared.upload_url,{method:'PUT',headers:prepared.upload_headers,body:file});if(!uploaded.ok)throw new Error(`OSS 上传失败（HTTP ${uploaded.status}）`)}if(prepared.status!=='qc'){$('lightSubmitBtn').textContent='正在检查文件…';await api(`${base}/${encodeURIComponent(prepared.upload_uid)}/complete`,{method:'POST',body:'{}'})}}else{const url=`/api/v1/portal/${encodeURIComponent(token)}/lighting?date_local=${encodeURIComponent(date)}&filename=${encodeURIComponent(file.name)}`;const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});let data={};try{data=await response.json()}catch{}if(!response.ok)throw new Error(data.detail||`HTTP ${response.status}`)}state=await api(`/api/v1/portal/${encodeURIComponent(token)}`);render();showHome()}catch(e){$('lightError').textContent=e.message}finally{$('lightSubmitBtn').disabled=false;$('lightSubmitBtn').textContent='上传并检查'}}
+function openLighting(dateLocal){
+  currentLighting=(state.lighting_tasks||[state.lighting]).find(x=>x.date_local===dateLocal);
+  if(!currentLighting)return;
+  const task=currentLighting,scope=task.time_scope;
+  $('home').classList.add('hidden');
+  $('lightView').classList.remove('hidden');
+  $('lightDate').value=task.date_local;
+  $('lightDateText').textContent=task.is_test?'教学测试':task.date_local+' · Day '+task.study_day;
+  $('lightScope').innerHTML='<strong>'+esc(task.title||'Lighting 光照记录')+' · '+esc(scope.range)+'</strong><span>'+esc(scope.explanation)+'</span>';
+  $('lightFile').value='';
+  $('lightError').textContent='';
+  $('lightNotice').textContent='';
+  $('lightSubmitBtn').disabled=false;
+  showWaiting(task);
+}
+function showWaiting(task){
+  const box=$('lightWaiting');
+  box.replaceChildren();
+  if(!task.direct_upload||!task.waiting?.length)return;
+  const intro=document.createElement('p');
+  intro.textContent='上次上传尚未确认。先检查是否已收到，无需重新选择文件。';
+  box.append(intro);
+  for(const item of task.waiting){
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='more-entry';
+    button.textContent='继续确认 · '+item.filename+' ('+(item.size_bytes/1048576).toFixed(1)+' MB)';
+    button.addEventListener('click',()=>submitLighting(item.upload_uid));
+    box.append(button);
+  }
+}
+async function fileSha256(file){
+  if(!globalThis.crypto?.subtle)throw Error('当前页面无法校验文件，请通过研究团队的 HTTPS 链接打开。');
+  const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+  return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function sendLighting(task,file,resumeId){
+  const base='/api/v1/portal/'+encodeURIComponent(token)+'/lighting';
+  const button=$('lightSubmitBtn');
+  if(!task.direct_upload){
+    button.textContent='正在上传并检查…';
+    const query='?date_local='+encodeURIComponent(task.date_local)+'&filename='+encodeURIComponent(file.name);
+    return api(base+query,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+  }
+  let uid=resumeId;
+  if(!uid){
+    button.textContent='正在校验文件…';
+    const sha256=await fileSha256(file);
+    const prepared=await api(base+'/direct',{method:'POST',body:JSON.stringify({
+      date_local:task.date_local,filename:file.name,size_bytes:file.size,sha256
+    })});
+    if(prepared.status==='qc')return prepared;
+    uid=prepared.upload_uid;
+    if(!uid)throw Error('未收到上传编号，请重新打开任务。');
+    // A dropped PUT response does not tell us whether the object exists.
+    task.waiting=[{upload_uid:uid,filename:file.name,size_bytes:file.size},
+                  ...(task.waiting||[]).filter(x=>x.upload_uid!==uid)];
+    if(!prepared.uploaded){
+      button.textContent='正在上传原件，请保持页面打开…';
+      const uploaded=await fetch(prepared.upload_url,{method:'PUT',headers:prepared.upload_headers,
+        body:file,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
+      if(!uploaded.ok)throw Error('原件上传未确认（HTTP '+uploaded.status+'），请保留文件并重试。');
+    }
+  }
+  button.textContent='正在确认原件并检查…';
+  return api(base+'/direct/'+encodeURIComponent(uid)+'/complete',{method:'POST',body:'{}'});
+}
+let lightBusy=false;
+async function submitLighting(resumeId=null){
+  const task=currentLighting,file=$('lightFile').files[0],error=$('lightError'),notice=$('lightNotice');
+  if(lightBusy||!task)return;
+  error.textContent='';
+  notice.textContent='';
+  if(resumeId){
+    if(!task.direct_upload||!task.waiting?.some(x=>x.upload_uid===resumeId))return;
+    if(file){error.textContent='已选择新文件，请先上传该文件，或返回后重新打开任务确认上次上传。';return}
+  }else{
+    if(!file){error.textContent='请选择光谱仪导出的原始文件';return}
+    if(!file.size||!/[.](csv|xlsx|txt)$/i.test(file.name)){error.textContent='请选择非空的 CSV、XLSX 或 TXT 原件。';return}
+    if(file.size>task.max_bytes){error.textContent='文件超过上传上限 '+(task.max_bytes/1048576).toFixed(1)+' MB，请保留完整原件并联系主试。';return}
+  }
+  lightBusy=true;
+  const controls=[$('lightSubmitBtn'),$('lightBackBtn'),$('lightFile'),...$('lightWaiting').querySelectorAll('button')];
+  controls.forEach(el=>el.disabled=true);
+  let received=false;
+  try{
+    const receipt=await sendLighting(task,file,resumeId);
+    if(receipt?.status!=='qc')throw Error('尚未收到文件检查回执，请保留原件，联网后重试。');
+    received=true;
+    $('lightFile').value='';
+    task.waiting=(task.waiting||[]).filter(x=>x.upload_uid!==receipt.upload_uid);
+    state=await api('/api/v1/portal/'+encodeURIComponent(token));
+    render();
+    showHome();
+  }catch(e){
+    if(received){
+      notice.textContent='研究端已收到原件。任务列表更新失败，请返回后刷新查看检查结果，无需重传。';
+    }else{
+      error.textContent=e instanceof TypeError||e.status>=500
+        ?'尚未确认收到文件。请保留手机原件，网络恢复后'+(task.waiting?.length?'先点“继续确认”。':'再试。')
+        :e.message;
+      if(task.waiting?.length)$('lightFile').value='';
+    }
+  }finally{
+    controls.forEach(el=>el.disabled=false);
+    $('lightSubmitBtn').textContent='上传并检查';
+    if(currentLighting===task)showWaiting(task);
+    lightBusy=false;
+  }
+}
 let refreshing=false;
 async function refreshHome(){
   if(syncing||refreshing||currentForm||currentLighting||!state)return;
@@ -483,7 +590,7 @@ $('backBtn').addEventListener('click',()=>{showHome();showDraftStatus()});
 $('lightBackBtn').addEventListener('click',showHome);
 $('submitBtn').addEventListener('click',submitForm);
 $('retrySync').addEventListener('click',refreshHome);
-$('lightSubmitBtn').addEventListener('click',submitLighting);
+$('lightSubmitBtn').addEventListener('click',()=>submitLighting());
 $('studyEntry').addEventListener('click',openStudy);
 document.querySelectorAll('[data-close-dialog]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.closeDialog).close()));
 window.addEventListener('online',()=>state?refreshHome():boot());

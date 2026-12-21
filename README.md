@@ -1,4 +1,8 @@
-# LEHUE-Manager v0.5.5
+# LEHUE-Manager v0.6.0
+
+本版与 LEHUE Mobile Android 0.7.1 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
+
+光谱仪在本地独立记录。次晨先用厂商应用将昨天的完整原件保存到手机，再开始当天记录，最后一天次晨只保存。打开对应暴露日任务，选择原件并保持页面打开。若手机在上传后断网，重新打开该任务，先点“继续确认”。服务端会检查暂存的文件，确认缺失或不完整后再选择原件重传。出现“需核对”时保留文件并联系主试。上传回执与有效光谱日分开判定。
 
 现场操作请先看 [临时中断、提前结束与立即退出](docs/10_FIELD_INTERRUPTION_HANDLING.md)。部署、迁移和故障演练见 [采集鲁棒性与恢复验收](docs/09_ROBUSTNESS_AND_RECOVERY.md)。
 

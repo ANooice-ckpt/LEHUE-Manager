@@ -123,6 +123,12 @@ def me(operator=Depends(require_operator)):
     return {"username":operator.username,"display_name":operator.display_name,"role":operator.role,"csrf_token":operator.csrf_token,"study_timezone":settings.study_timezone,"date_local":service.local_today()}
 
 
+@router.get("/api/v1/web/deployment-check")
+def deployment_check(operator=Depends(require_pi)):
+    """Keep deployment metadata out of the public liveness endpoint."""
+    return {"runtime_environment": settings.runtime_env, "light_storage_backend": settings.light_storage_backend}
+
+
 @router.get("/api/v1/web/users")
 def users(operator=Depends(require_pi)):
     return web_security.list_admin_users()

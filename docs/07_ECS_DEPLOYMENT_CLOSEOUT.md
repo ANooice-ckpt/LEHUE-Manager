@@ -52,9 +52,12 @@ Doctor checks only hard deployment dependencies: Docker/Compose, `.env`, public
 HTTPS hostname, the newly built candidate image/Fernet key/API process and
 (when running) SQLite integrity.
 
-The smoke test is intentionally TEST-only and rotates the selected synthetic
-participant's GPS password and Portal link. It then logs in through HTTPS,
-opens the Portal and sends a real OwnTracks point. In OSS mode it uses the
+The smoke test requires a TEST container. It checks public HTTPS liveness
+at `/health`, signs in as PI and calls `/api/v1/web/deployment-check`.
+It stops unless the target is TEST and its Lighting backend matches the local
+configuration. Only then does it rotate the synthetic participant's GPS
+password and Portal link, open the Portal and send a real OwnTracks point.
+In OSS mode it uses the
 production RAM Role/storage adapter. It first performs an internal-endpoint SDK
 PutObject/HEAD using the ECS credential, then separately validates the public
 browser CORS preflight and V4 presigned PUT/HEAD. Failures report a sanitized

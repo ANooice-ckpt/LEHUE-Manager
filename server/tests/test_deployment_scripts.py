@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -55,6 +56,52 @@ def test_oss_http_failure_is_structured_and_does_not_leak_url():
     assert "public-presigned-put" in message
     assert "SECRET" not in message
     assert "x-oss-signature" not in message
+
+
+def test_deployment_check_only_available_to_pi(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_web_admin import _reload_stack
+    monkeypatch.setenv("LIGHT_STORAGE_BACKEND", "local")
+    *_, security, _, main = _reload_stack(monkeypatch, str(tmp_path))
+    with TestClient(main.app) as client:
+        endpoint = "/api/v1/web/deployment-check"
+        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get(endpoint).status_code == 401
+        for role, status in (("ra", 403), ("pi", 200)):
+            user = "synthetic-" + role
+            security.create_admin_user(user, "testing-123456", role=role)
+            assert client.post("/api/v1/web/login", json={"username": user, "password": "testing-123456"}).status_code == 200
+            response = client.get(endpoint)
+            assert response.status_code == status
+        assert response.json() == {"runtime_environment": "test", "light_storage_backend": "local"}
+        assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("target,backend", [("prod", "local"), (None, "local"), ("test", "oss"), ("test", "local")])
+def test_smoke_checks_authenticated_target_before_writes(monkeypatch, target, backend):
+    from types import SimpleNamespace
+    smoke = _load_smoke()
+    monkeypatch.setattr(sys, "argv", ["smoke", "--base", "https://synthetic.invalid"])
+    for key, value in dict(LEHUE_ENV="test", LIGHT_STORAGE_BACKEND="local", SMOKE_PI_USERNAME="pi",
+                           SMOKE_PI_PASSWORD="synthetic", SMOKE_PARTICIPANT_ID="001").items():
+        monkeypatch.setenv(key, value)
+    calls = []
+    replies = [
+        {"status": "ok"}, {"csrf_token": "synthetic"}, {"runtime_environment": target, "light_storage_backend": backend},
+        {"password": "synthetic"}, {"path": "/p/synthetic"}, {"participant_id": "001"}, [],
+    ]
+
+    def request(req, timeout):
+        calls.append(urllib.parse.urlsplit(req.full_url).path)
+        response = io.BytesIO(json.dumps(replies[len(calls)-1]).encode())
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=request))
+    accepted = target == "test" and backend == "local"
+    assert smoke.main() == (0 if accepted else 1)
+    assert calls[:3] == ["/health", "/api/v1/web/login", "/api/v1/web/deployment-check"]
+    assert len(calls) == (7 if accepted else 3)
 
 
 def test_doctor_builds_and_validates_candidate_before_start_replacement():

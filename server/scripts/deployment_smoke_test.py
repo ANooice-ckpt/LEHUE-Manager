@@ -99,6 +99,9 @@ def main() -> int:
         except KeyError as exc:
             print(f"[FAIL] input: missing {exc.args[0]}", file=sys.stderr)
             return 1
+    if os.getenv("LEHUE_ENV") != "test":
+        print("[FAIL] smoke must run in the TEST container", file=sys.stderr)
+        return 1
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def request(path: str, method: str = "GET", data=None, headers=None):
@@ -121,11 +124,9 @@ def main() -> int:
         def check_health():
             status, value = request("/health")
             require(status == 200, f"HTTP {status}")
-            require(value["status"] in {"ok", "degraded"}, f"health={value['status']}")
-            require(value["runtime_environment"] == "test", "server is not TEST")
-            return value
+            require(value.get("status") == "ok", "database health check failed")
 
-        health = run_stage("HTTPS health", check_health)
+        run_stage("HTTPS health", check_health)
 
         def check_login():
             status, value = request("/api/v1/web/login", "POST", {"username": user, "password": password}, {"Content-Type": "application/json"})
@@ -133,6 +134,17 @@ def main() -> int:
             return value
 
         login = run_stage("PI login", check_login)
+
+        def check_target():
+            status, value = request("/api/v1/web/deployment-check")
+            require(status == 200 and value.get("runtime_environment") == "test", "server is not TEST")
+            backend = value.get("light_storage_backend")
+            require(backend in {"local", "oss"}, "unrecognized Lighting backend")
+            require(backend == os.getenv("LIGHT_STORAGE_BACKEND", "local").strip().lower(),
+                    "target and local TEST storage configuration differ")
+            return backend
+
+        backend = run_stage("Authenticated TEST deployment", check_target)
         write_headers = {"Content-Type": "application/json", "X-CSRF-Token": login["csrf_token"]}
         def generate_gps():
             status, value = request(f"/api/v1/web/subjects/{participant}/gps-credential", "POST", {}, write_headers)
@@ -164,7 +176,7 @@ def main() -> int:
 
         run_stage("GPS OwnTracks write", gps_write)
 
-        if health["light_storage_backend"] == "oss":
+        if backend == "oss":
             run_oss_smoke(base, now)
         else:
             print("[OK]   OSS checks skipped (Lighting backend is local)", flush=True)
@@ -174,7 +186,7 @@ def main() -> int:
         print(f"[FAIL] validation: {exc}", file=sys.stderr, flush=True)
         return 1
 
-    print(json.dumps({"ok": True, "https": True, "database": health["database"], "gps": True, "portal": True, "oss_presigned_upload": health["light_storage_backend"] == "oss"}))
+    print(json.dumps({"ok": True, "https": True, "database": "ok", "gps": True, "portal": True, "oss_presigned_upload": backend == "oss"}))
     return 0
 
 

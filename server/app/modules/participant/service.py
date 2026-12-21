@@ -219,6 +219,25 @@ def _recommended_phone_os(participant_id: str) -> str:
     return "ios" if "ios" in value or "iphone" in value else "android" if "android" in value else ""
 
 
+def _waiting_lighting(conn, subject, *, teaching=False):
+    """Expose only this participant's unfinished transfers, without signed URLs or storage keys."""
+    waiting = {}
+    if settings.light_storage_backend != "oss" or (not teaching and subject["status"] != "running"):
+        return waiting
+    for row in conn.execute(
+        """SELECT date_local,upload_uid,original_filename,file_size_bytes,prepared_at_utc,uploaded_at_utc
+           FROM lighting_files WHERE participant_id=? AND is_test=? AND storage_backend='oss'
+           AND uploaded_by='participant_portal' AND upload_status IN ('pending','uploaded')
+           ORDER BY id DESC""", (subject["participant_id"], int(teaching)),
+    ):
+        if teaching and (row["prepared_at_utc"] or row["uploaded_at_utc"]).rstrip("Z") < subject["preparation_started_at_utc"].rstrip("Z"):
+            continue
+        waiting.setdefault(row["date_local"], []).append({
+            "upload_uid": row["upload_uid"], "filename": row["original_filename"], "size_bytes": row["file_size_bytes"],
+        })
+    return waiting
+
+
 def portal_state(token: str) -> dict:
     subject = _resolve_subject(token)
     if not subject:
@@ -230,12 +249,14 @@ def portal_state(token: str) -> dict:
             gps_ok, lighting_row = preparation_results(
                 conn, subject["participant_id"], subject["preparation_started_at_utc"]
             )
+            waiting = _waiting_lighting(conn, subject, teaching=True)
         light_state = light_service._public_upload(lighting_row) if lighting_row else {
             "status": "missing", "uploaded": False, "quality": None, "valid_pct": None,
         }
         light_state.update({
             "task_id": f"lighting-test:{today}", "title": "Lighting 测试上传", "date_local": today,
             "study_day": 0, "is_test": True, "direct_upload": settings.light_storage_backend == "oss",
+            "max_bytes": settings.light_upload_max_bytes, "waiting": waiting.get(today, []),
             "time_scope": {"range": "准备测试", "explanation": "该文件仅用于验证 Lighting 实际上传链路，不计入正式 Study Day。"},
         })
         light_ok = bool(lighting_row and lighting_row["teaching_passed"])
@@ -269,6 +290,7 @@ def portal_state(token: str) -> dict:
         ).fetchall()
         completed = {(r["form_key"], r["date_local"]): r["submitted_at_utc"] for r in responses}
         progress = _portal_progress(conn, subject, targets, completed)
+        waiting = _waiting_lighting(conn, subject)
     forms = []
     history_days = max(1, (min(local_now.date(), study_end) - study_start).days) if study_start and study_end else 1
     for days_back in range(history_days + 1):
@@ -302,10 +324,12 @@ def portal_state(token: str) -> dict:
         if not 1 <= assignment["study_day"] <= assignment["total_days"]:
             continue
         item = light_service.portal_light_state(subject["participant_id"], target.isoformat())
-        if is_makeup and item.get("status") == "done":
+        pending = waiting.get(target.isoformat(), [])
+        if is_makeup and item.get("status") == "done" and not pending:
             continue
         item.update({
             "task_id": f"lighting:{target.isoformat()}",
+            "max_bytes": settings.light_upload_max_bytes, "waiting": pending,
             "is_makeup": is_makeup,
             "is_history": days_back > 1,
             "title": f"补传 {target.isoformat()} Lighting" if is_makeup else "Lighting 光照记录",
