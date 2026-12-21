@@ -227,12 +227,14 @@ def _waiting_lighting(conn, subject, *, teaching=False):
     if settings.light_storage_backend != "oss" or (not teaching and subject["status"] != "running"):
         return waiting
     for row in conn.execute(
-        """SELECT date_local,upload_uid,original_filename,file_size_bytes,prepared_at_utc,uploaded_at_utc
+        """SELECT id,date_local,upload_uid,original_filename,file_size_bytes,prepared_at_utc,uploaded_at_utc
            FROM lighting_files WHERE participant_id=? AND is_test=? AND storage_backend='oss'
            AND uploaded_by='participant_portal' AND upload_status IN ('pending','uploaded')
            ORDER BY id DESC""", (subject["participant_id"], int(teaching)),
     ):
-        if teaching and (row["prepared_at_utc"] or row["uploaded_at_utc"]).rstrip("Z") < subject["preparation_started_at_utc"].rstrip("Z"):
+        if teaching and (row["id"] <= subject["light_test_floor"] or
+                         (row["prepared_at_utc"] or row["uploaded_at_utc"]).rstrip("Z") <
+                         (subject["light_test_since_utc"] or subject["preparation_started_at_utc"]).rstrip("Z")):
             continue
         waiting.setdefault(row["date_local"], []).append({
             "upload_uid": row["upload_uid"], "filename": row["original_filename"], "size_bytes": row["file_size_bytes"],
@@ -262,6 +264,8 @@ def portal_state(token: str) -> dict:
             "time_scope": {"range": "准备测试", "explanation": "该文件仅用于验证 Lighting 实际上传链路，不计入正式 Study Day。"},
         })
         light_ok = bool(lighting_row and lighting_row["teaching_passed"])
+        phone_only = bool(subject["phone_only"])
+        expected = 1 if phone_only else 2
         light_state["test_passed"] = light_ok
         completed_tests = int(gps_ok) + int(light_ok)
         return {
@@ -271,12 +275,15 @@ def portal_state(token: str) -> dict:
             "calendar_date_local": today, "experiment_date_local": "", "study_day": 0, "total_days": 0,
             "study": {"start_date": subject["expected_start"], "end_date": subject["expected_end"], "pack_id": subject["pack_id"]},
             "read_only": False, "owntracks": {"available": _owntracks_available(subject), "recommended_platform": _recommended_phone_os(subject["participant_id"])},
-            "progress": {"completed": completed_tests, "expected": 2, "percent": round(completed_tests / 2 * 100), "days": []},
+            "progress": {"completed": completed_tests, "expected": expected, "percent": round(completed_tests / expected * 100), "days": []},
             "readiness": {"gps_test_received": gps_ok, "lighting_test_uploaded": light_ok, "ready": subject["status"] == "ready"},
-            "gps": _gps_state(subject["participant_id"]), "lighting": light_state, "lighting_tasks": [light_state], "forms": [],
+            "gps": _gps_state(subject["participant_id"]), "lighting": None if phone_only else light_state,
+            "lighting_tasks": [] if phone_only else [light_state], "forms": [],
             "activity_diaries": [],
             "reminder_paused": True, "reminder_paused_dates": [],
-            "notice": "教学模式。按 10 秒间隔短时试录，断开蓝牙，重连后保存并上传带采样时间和完整光谱的原件。GPS 回传和至少两条相邻、间隔 10 秒的有效光谱通过后自动就绪，不要求全天条数。",
+            "notice": ("手机预检已收到定位。请暂停定位，待主试发放设备后再打开本页。"
+                       if gps_ok else "手机预检。请按主试指引完成一次定位回传，暂时无需上传光谱。")
+                      if phone_only else "教学模式。按 10 秒间隔短时试录，断开蓝牙，重连后保存并上传带采样时间和完整光谱的原件。GPS 回传和至少两条相邻、间隔 10 秒的有效光谱通过后自动就绪，不要求全天条数。",
             "help": [],
         }
     definitions = list_forms()
@@ -466,6 +473,8 @@ def _lighting_subject(token: str, date_local: str) -> tuple[sqlite3.Row, bool]:
     except ValueError as exc:
         raise ValueError("Lighting 暴露日期必须使用 YYYY-MM-DD") from exc
     if preparation_mode:
+        if subject["phone_only"]:
+            raise ValueError("当前是手机预检，请待发放设备后再上传光谱原件")
         if exposure_day != local_today():
             raise ValueError("Lighting test upload date must be today")
         return subject, True

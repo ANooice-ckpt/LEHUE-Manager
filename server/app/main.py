@@ -18,6 +18,7 @@ from app.modules.acquisition_qc import service as acquisition_qc
 from app.core.test_seed import install_test_seed_if_empty
 from app.modules.gps.router import router as gps_router
 from app.modules.admin.router import router as admin_router
+from app.modules.acquisition_qc.router import router as qc_router
 from app.modules.admin.skip_preparation import router as skip_preparation_router
 from app.modules.participant.router import router as participant_router
 
@@ -75,6 +76,7 @@ def admin_js_bundle():
 
 app.include_router(gps_router)
 app.include_router(admin_router)
+app.include_router(qc_router)
 app.include_router(skip_preparation_router)
 app.include_router(participant_router)
 

@@ -5,6 +5,7 @@ import base64
 import binascii
 import re
 import secrets
+from datetime import date
 from typing import Any
 
 from app.core import config
@@ -31,10 +32,13 @@ def list_candidates():
                       commute_duration,phone_os,willingness,pickup_method,
                       availability,c.notes,source_seq,s0_source_id,in_latest_snapshot,c.created_at_utc,c.updated_at_utc,
                       COALESCE(cl.outcome,'uncontacted') contact_outcome,
+                      COALESCE(cl.id,0) contact_revision,
                       COALESCE(cl.next_action,'') contact_next_action,
                       COALESCE(cl.contacted_at_utc,'') last_contacted_at_utc
                FROM candidates c
-               LEFT JOIN contact_logs cl ON cl.id=(SELECT MAX(id) FROM contact_logs WHERE candidate_uid=c.candidate_uid)
+               LEFT JOIN (SELECT candidate_uid, MAX(id) id FROM contact_logs GROUP BY candidate_uid) last
+                      ON last.candidate_uid=c.candidate_uid
+               LEFT JOIN contact_logs cl ON cl.id=last.id
                ORDER BY in_latest_snapshot DESC, linked_participant_id IS NOT NULL DESC, updated_at_utc DESC"""
         )]
 
@@ -46,9 +50,20 @@ def add_candidate_contact(candidate_uid: str, data: dict[str, Any], operator: st
         raise ValueError("invalid contact outcome")
     now = now_iso()
     with identity_db() as conn:
-        candidate = conn.execute("SELECT 1 FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        candidate = conn.execute("SELECT age_group,willingness,linked_participant_id FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
         if not candidate:
             raise ValueError("candidate not found")
+        if not candidate["linked_participant_id"] and (
+            s0_import.reference_only(candidate["willingness"]) or s0_import.underage(candidate["age_group"])
+        ):
+            raise ValueError("该候选人仅保留作参考调查，请勿联系")
+        if "contact_revision" in data:
+            latest = conn.execute(
+                "SELECT COALESCE(MAX(id),0) FROM contact_logs WHERE candidate_uid=?", (candidate_uid,)
+            ).fetchone()[0]
+            if latest != data["contact_revision"]:
+                raise ValueError("该候选人已有新的联系记录，请刷新后核对")
         conn.execute(
             """INSERT INTO contact_logs(candidate_uid,contacted_at_utc,channel,outcome,next_action,notes,operator_username)
                VALUES(?,?,?,?,?,?,?)""",
@@ -89,9 +104,12 @@ def add_candidate(data: dict[str, Any], operator: str):
 def update_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
     now = now_iso()
     with identity_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
         if not row:
             raise ValueError("candidate not found")
+        if "expected_updated_at_utc" in data and data["expected_updated_at_utc"] != row["updated_at_utc"]:
+            raise ValueError("候选资料已变化，请刷新后核对")
         values = [str(data.get(field, row[field]) or "").strip() for field in CANDIDATE_EDIT_FIELDS]
         assignments = ",".join(f"{field}=?" for field in CANDIDATE_EDIT_FIELDS)
         conn.execute(
@@ -124,12 +142,25 @@ def promote_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
             if existing_ids != [linked_id]:
                 detail = f"；请核对绑定：身份库 {linked_id or '无'}，研究库 {', '.join(existing_ids) or '无'}"
             raise ValueError(f"候选人已绑定被试 {', '.join(bound_ids)}，不能重复赋 ID；请刷新候选列表{detail}")
+        if s0_import.underage(cand["age_group"]):
+            raise ValueError("该候选人未满 18 岁，不能参加本次成人设备实验")
+        if not cand["in_latest_snapshot"]:
+            raise ValueError("候选人不在最新问卷累计表中，请刷新候选列表并核对来源")
+        if "expected_updated_at_utc" in data and data["expected_updated_at_utc"] != cand["updated_at_utc"]:
+            raise ValueError("候选资料已变化，请刷新后核对")
+        start, end = (str(data.get(k) or "").strip() for k in ("expected_start", "expected_end"))
+        try:
+            days = [date.fromisoformat(day) for day in (start, end) if day]
+        except ValueError as exc:
+            raise ValueError("请核对预约起止日期") from exc
+        if len(days) == 2 and days[1] < days[0]:
+            raise ValueError("预约结束不能早于预约开始")
         if conn.execute("SELECT 1 FROM study_subjects WHERE participant_id=?", (sid,)).fetchone():
             raise ValueError("participant_id already exists")
         conn.execute(
             """INSERT INTO study_subjects(participant_id,candidate_uid,status,batch_id,expected_start,expected_end,pack_id,assigned_ra,notes,created_at_utc,updated_at_utc)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (sid,candidate_uid,"scheduled",str(data.get("batch_id") or ""),str(data.get("expected_start") or ""),str(data.get("expected_end") or ""),"",str(data.get("assigned_ra") or ""),str(data.get("notes") or ""),now,now),
+            (sid,candidate_uid,"scheduled",str(data.get("batch_id") or ""),start,end,"",str(data.get("assigned_ra") or ""),str(data.get("notes") or ""),now,now),
         )
         conn.execute("UPDATE identity_data.candidates SET linked_participant_id=?,updated_at_utc=? WHERE candidate_uid=?", (sid,now,candidate_uid))
     audit(operator, "candidate.promote", "participant", sid, {"candidate_uid": candidate_uid})

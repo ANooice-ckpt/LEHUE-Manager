@@ -1,4 +1,6 @@
-# LEHUE-Manager v0.8.0
+# LEHUE-Manager v0.9.0
+
+主试上班先看[今日待办与采集矩阵](docs/16_WORKBENCH.md)，再按需查看[招募与回访](docs/RECRUITMENT.md)、[手机预检与设备交接](docs/15_DEVICE_CHECKS.md)和[每日质控](docs/12_PILOT_QC.md)。负责人和研究助理均可查看可联系候选的手机号。研究数据导出仍限 PI。
 
 本版与 LEHUE Mobile Android 0.9.0 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
 

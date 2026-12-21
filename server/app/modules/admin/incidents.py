@@ -6,27 +6,33 @@ from datetime import date
 from typing import Any
 
 from app.core import config
-from app.core.audit import audit, now_iso, record_audit
+from app.core.audit import now_iso, record_audit
 from app.core.db import db
 from app.core.security import decrypt_credential
+from app.modules.acquisition_qc.outreach import ACTIONS, contact_message
 from app.modules.study.followup import active_holds, can_remind
 
 
 def contact_link(participant_id: str, operator: str, day: str = "") -> str:
     with db() as conn:
-        conn.execute("BEGIN")
-        if not can_remind(active_holds(conn), participant_id, day):
-            return ""
-        subject = conn.execute(
-            """SELECT portal_token_ciphertext,start_date,COALESCE(NULLIF(final_end,''),end_date) last_day
-               FROM study_subjects WHERE participant_id=? AND status='running'""",
-            (participant_id,),
-        ).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        return current_link(conn, participant_id, operator, day)
+
+
+def current_link(conn, participant_id: str, operator: str, day: str) -> str:
+    """Use the same transaction for eligibility, live receipts, link and audit."""
+    if not can_remind(active_holds(conn), participant_id, day):
+        return ""
+    subject = conn.execute(
+        """SELECT portal_token_ciphertext,start_date,COALESCE(NULLIF(final_end,''),end_date) last_day
+           FROM study_subjects WHERE participant_id=? AND status='running'""",
+        (participant_id,),
+    ).fetchone()
     if not subject or not subject[0] or (day and not subject["start_date"] <= day <= subject["last_day"]):
         return ""
     domain = config.settings.domain.strip().rstrip("/")
     origin = f"https://{domain}" if domain not in {"", "localhost", "127.0.0.1"} else "http://127.0.0.1:8085"
-    audit(operator, "participant.contact_link.view", "participant", participant_id)
+    record_audit(conn, operator, "participant.contact_link.view", "participant", participant_id)
     return f"{origin}/p/{decrypt_credential(subject[0])}"
 
 
@@ -63,23 +69,17 @@ def list_incidents():
     result = []
     for group in groups.values():
         open_issues = [item for item in group["issues"] if item["status"] != "closed"]
-        contact_issues = open_issues or group["issues"]
         group["status"] = "open" if open_issues else "closed"
         group["open_count"] = len(open_issues)
         group["issue_count"] = len(group["issues"])
-        lines = [str(item["summary"] or item["incident_type"] or item["source"] or "采集情况待确认") for item in contact_issues]
-        numbered = "\n".join(f"{index}. {summary}" for index, summary in enumerate(lines, 1))
-        group["contact_text"] = (
-            f"LEHUE 采集提醒｜被试 {group['participant_id']}\n"
-            f"{group['date_local']} 实验日有 {len(lines)} 项需要确认：\n{numbered}\n"
-            "请打开被试入口补充或检查；如已处理可忽略。"
-        )
         pid = group["participant_id"]
         day = group["date_local"]
-        in_period = pid in active and (not day or active[pid][0] <= day <= active[pid][1])
-        group["contact_allowed"] = bool(open_issues and in_period and can_remind(holds, pid, day))
-        if not group["contact_allowed"]:
-            group["contact_text"] = ""
+        in_period = pid in active and day and active[pid][0] <= day <= active[pid][1]
+        # This list is a snapshot. The copy action rechecks current receipts and holds.
+        kinds = [i["incident_type"] for i in open_issues
+                 if i["source"] == "acquisition_qc" and i["incident_type"] in ACTIONS]
+        group["contact_text"] = contact_message(pid, day, kinds) if in_period and can_remind(holds, pid, day) else ""
+        group["contact_allowed"] = bool(group["contact_text"])
         result.append(group)
     result.sort(key=lambda group: group["updated_at_utc"], reverse=True)
     result.sort(key=lambda group: group["status"] == "closed")
@@ -157,7 +157,8 @@ def update_incident_group(uids, status: str, operator: str, *, strict=True):
                 if strict:
                     raise ValueError("异常已由其他操作处理，请刷新后再试")
                 continue
-            conn.execute("UPDATE incidents SET status=?,updated_at_utc=? WHERE incident_uid=?", (status, now, uid))
+            conn.execute("UPDATE incidents SET status=?,auto_resolved=0,updated_at_utc=? WHERE incident_uid=?",
+                         (status, now, uid))
             record_audit(conn, operator, "incident.status", "incident", uid,
                          {"status": status, "hold_contact": bool(row["hold_contact"])})
 

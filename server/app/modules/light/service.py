@@ -154,9 +154,13 @@ def validate_filename_assignment(filename: str, participant_id: str, date_local:
 def _earlier_teaching(conn, row) -> bool:
     if not row["is_test"]:
         return False
-    started = conn.execute(
-        "SELECT preparation_started_at_utc FROM study_subjects WHERE participant_id=?", (row["participant_id"],),
-    ).fetchone()[0]
+    subject = conn.execute(
+        "SELECT preparation_started_at_utc,light_test_since_utc,light_test_floor FROM study_subjects WHERE participant_id=?",
+        (row["participant_id"],),
+    ).fetchone()
+    if row["id"] <= subject["light_test_floor"]:
+        return True
+    started = subject["light_test_since_utc"] or subject["preparation_started_at_utc"]
     if not started:
         return False
     # Use the server reservation, not OSS Last-Modified (second resolution).
@@ -210,6 +214,8 @@ def _guard_assignment(conn, participant_id, day, is_test, portal_token_id, *, re
     if subject["status"] == "withdrawn":
         raise ValueError("被试已退出，不能继续上传 Lighting")
     if is_test:
+        if subject["phone_only"]:
+            raise ValueError("当前是手机预检，请待发放设备后再上传光谱原件")
         if portal_token_id is None and not resuming:
             return  # An explicit operator import can classify a file as teaching only.
         if subject["status"] not in {"scheduled", "ready"} or not subject["preparation_started_at_utc"]:
@@ -275,6 +281,12 @@ def _abandon(conn, row, operator: str, reason: str):
 
 def _new_teaching_attempt(conn, participant_id: str, digest: str):
     """An explicit new attempt may retire old, unfinished teaching transfers only."""
+    if conn.execute(
+        """SELECT 1 FROM lighting_files f JOIN study_subjects s ON s.participant_id=f.participant_id
+           WHERE f.participant_id=? AND f.is_test=1 AND f.sha256=? AND f.id<=s.light_test_floor""",
+        (participant_id, digest),
+    ).fetchone():
+        raise ValueError("该文件已用于上次教学，请用新光谱仪重新短时试录并上传")
     rows = conn.execute(
         """SELECT * FROM lighting_files WHERE participant_id=? AND sha256=? AND is_test=1
            AND upload_status<>'abandoned'""", (participant_id, digest),
@@ -316,11 +328,15 @@ def _write_qc(conn, row, summary, *, key: str, uploaded_at: str, verified_at: st
         # Side table keeps hour-level research metadata out of participant
         # responses and operational SELECT * scans. Persist with the raw QC.
         conn.execute(
-            """INSERT INTO lighting_hourly_qc(upload_uid,study_timezone,hours_json)
-               VALUES(?,?,?) ON CONFLICT(upload_uid) DO UPDATE SET
-               study_timezone=excluded.study_timezone,hours_json=excluded.hours_json""",
+            """INSERT INTO lighting_hourly_qc(upload_uid,study_timezone,hours_json,
+                                             median_interval_seconds,spectrum_bins,longest_gap_seconds)
+               VALUES(?,?,?,?,?,?) ON CONFLICT(upload_uid) DO UPDATE SET
+               study_timezone=excluded.study_timezone,hours_json=excluded.hours_json,
+               median_interval_seconds=excluded.median_interval_seconds,
+               spectrum_bins=excluded.spectrum_bins,longest_gap_seconds=excluded.longest_gap_seconds""",
             (row["upload_uid"], settings.study_timezone,
-             json.dumps(summary.get("hourly_qc", []), separators=(",", ":"))),
+             json.dumps(summary.get("hourly_qc", []), separators=(",", ":")),
+             summary.get("median_interval_seconds"), summary.get("spectrum_bins"), summary.get("longest_gap_seconds")),
         )
     return _upload_row(conn, row["upload_uid"])
 
@@ -334,8 +350,15 @@ def _cleanup(storage, key: str):
         _logger.warning("Lighting temporary object cleanup failed for %s", key)
 
 
+def _teaching_window(conn, participant_id):
+    return tuple(conn.execute(
+        """SELECT preparation_started_at_utc, light_test_since_utc, light_test_floor, pack_id
+           FROM study_subjects WHERE participant_id=?""", (participant_id,),
+    ).fetchone())
+
+
 def _publish(storage, path, participant_id, day, filename, digest, uploaded_by, is_test, *,
-             portal_token_id, stage=None, original=None):
+             portal_token_id, stage=None, original=None, teaching_window=None):
     """Only server-owned keys can become canonical. Competing writers use distinct keys."""
     size = path.stat().st_size
     verified_at = now_iso()
@@ -350,6 +373,8 @@ def _publish(storage, path, participant_id, day, filename, digest, uploaded_by, 
             conn.execute("BEGIN IMMEDIATE")
             _guard_assignment(conn, participant_id, day, is_test, portal_token_id,
                               resuming=bool(original and original["upload_status"] == "abandoned"))
+            if teaching_window is not None and _teaching_window(conn, participant_id) != teaching_window:
+                raise ValueError("测试期间已换机或重新准备，请使用当前设备短测原件")
             current = _existing_upload(conn, participant_id, day, digest, is_test)
             if current and current["upload_status"] == "qc":
                 result = _public_upload(current, duplicate=True)
@@ -397,16 +422,18 @@ def store_upload_path(participant_id: str, date_local: str, filename: str, sourc
         participant_id, date_local, filename, source_path.stat().st_size
     )
     digest = file_sha256(source_path)
+    teaching_window = None
     with db() as conn:
         if is_test:
             conn.execute("BEGIN IMMEDIATE")
             _guard_assignment(conn, participant_id, date_local, True, portal_token_id)
             _new_teaching_attempt(conn, participant_id, digest)
+            teaching_window = _teaching_window(conn, participant_id)
         existing = _existing_upload(conn, participant_id, date_local, digest, is_test)
     if existing and existing["upload_status"] == "qc":
         return _public_upload(existing, duplicate=True)
     return _publish(get_light_storage(), source_path, participant_id, date_local, filename, digest, uploaded_by,
-                    is_test, portal_token_id=portal_token_id, original=existing)
+                    is_test, portal_token_id=portal_token_id, original=existing, teaching_window=teaching_window)
 
 
 def _replace_stage(conn, row, reason: str):

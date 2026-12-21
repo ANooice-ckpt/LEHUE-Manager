@@ -30,7 +30,41 @@ $('setupPassword2').addEventListener('keydown',e=>{if(e.key==='Enter')firstSetup
 $('replaceDeviceSubmit').addEventListener('click',replaceDevice);
 $('cancelPrepSubmit').addEventListener('click',cancelPreparation);
 $('prepareSubmit').addEventListener('click',prepareSubject);
-let onboardingPoll=null;$('onboardingDialog').addEventListener('close',()=>{clearInterval(onboardingPoll);onboardingPoll=null});async function openOnboarding(pid){await loadOnboardingCard(pid);clearInterval(onboardingPoll);onboardingPoll=setInterval(async()=>{if(!$('onboardingDialog').open){clearInterval(onboardingPoll);return}await renderSubjects();const subject=subjectCache.find(x=>x.participant_id===pid);if(subject)$('onboardingTitle').textContent=`被试 ${pid} · ${subject.status==='ready'?'Ready ✓':subject.preparation_started_at_utc?`GPS ${subject.gps_test_received?'✓':'待回传'} · Lighting ${subject.lighting_test_uploaded?'✓':'待上传'}`:'Onboarding Card'}`},5000)};
+let onboardingPoll=null, cardVersion=0;
+function stopCard(){
+  ++cardVersion;
+  clearInterval(onboardingPoll);
+  onboardingPoll=null;
+}
+$('onboardingDialog').addEventListener('close',()=>{
+  if(!$('onboardingDialog').open)stopCard();
+});
+$('onboardingDialog').addEventListener('credentials-updated',()=>{
+  stopCard();
+  const pid=onboardingData.participant_id, version=cardVersion;
+  let pending=false;
+  onboardingPoll=setInterval(async()=>{
+    if(pending||version!==cardVersion||!$('onboardingDialog').open)return;
+    pending=true;
+    try{
+      await renderSubjects();
+      if(version!==cardVersion||!$('onboardingDialog').open)return;
+      const subject=subjectCache.find(x=>x.participant_id===pid);
+      if(!subject)return;
+      let label='配置卡';
+      if(subject.status==='scheduled'){
+        const gps=subject.gps_test_received?'已回传':'待回传';
+        label=subject.phone_only?'手机预检 · GPS '+gps:'GPS '+gps+' · 光谱 '+(subject.lighting_test_uploaded?'已通过':'待核对');
+      }else if(subject.status==='ready')label=subject.preparation_override_reason?'人工确认就绪':'技术就绪 ✓';
+      $('onboardingTitle').textContent=`被试 ${pid} · ${label}`;
+    }finally{pending=false}
+  },5000);
+});
+async function openOnboarding(pid){
+  const version=++cardVersion;
+  const card=await api('/api/v1/web/subjects/'+encodeURIComponent(pid)+'/onboarding');
+  if(version===cardVersion&&card.participant_id===pid)showOnboarding(card);
+}
 
 $('candidateRows').addEventListener('click', e => {
   const button = e.target.closest('[data-contact]');

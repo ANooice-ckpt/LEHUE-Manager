@@ -336,6 +336,27 @@ def _hourly_summary(day: date, bins: dict[int, int]) -> list[dict]:
 _OBSERVED, _VALID, _SPECTRAL, _SATURATED = 1, 2, 4, 8
 
 
+def _clock_diagnostics(timestamps, bins):
+    """Measure acquisition cadence separately from the existing valid-record rule.
+
+    The internal gap excludes hours before the first or after the last observation.
+    It spans midnight and includes saturated or otherwise non-spectral bins.
+    """
+    times = sorted(timestamps)
+    cadence = statistics.median((b-a).total_seconds() for a, b in zip(times, times[1:])) if len(times) > 1 else None
+    if not bins:
+        return cadence, None, None
+    spectral = longest = gap = 0
+    for idx in range(min(bins), max(bins) + 1):
+        if bins.get(idx, 0) & _SPECTRAL:
+            spectral += 1
+            gap = 0
+        else:
+            gap += 10
+            longest = max(longest, gap)
+    return cadence, spectral, longest
+
+
 def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: str,
                require_spectrum: bool, teaching: bool = False) -> dict:
     suffix = Path(filename or "").suffix.lower()
@@ -413,7 +434,13 @@ def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: st
                     warning = "请将记录间隔设为 10 秒，重新短时试录后上传原件。"
         elif require_spectrum and len(spectral_times) * 100 < EXPECTED_SAMPLES * VALID_THRESHOLD_PCT:
             warning = "未识别到足量带光谱的有效记录，请核对完整原始文件或联系主试复核格式"
+    cadence, spectrum_bins, gap = _clock_diagnostics(timestamps, bins) if (
+        origin and warning != CONTENT_DATE_WARNING
+    ) else (None, None, None)
     return {
+        "median_interval_seconds": cadence,
+        "spectrum_bins": spectrum_bins,
+        "longest_gap_seconds": gap,
         "records_expected": EXPECTED_SAMPLES,
         "records_total": total,
         "records_valid": valid,

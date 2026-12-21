@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import unicodedata
 import zipfile
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
@@ -185,13 +186,52 @@ def reference_only(willingness: str) -> bool:
     return willingness.strip().startswith(("不愿意", "不参加", "不参与", "拒绝参加", "拒绝参与"))
 
 
+def age_bounds(value: str) -> tuple[int, int] | None:
+    """Preserve ambiguous historical bands instead of guessing an age from their midpoint."""
+    age = re.sub(r"\s+|周?岁", "", unicodedata.normalize("NFKC", value or ""))
+    if age in {"未成年", "未成年人", "未满18", "18以下", "<18", "小于18", "不满18", "不足18"}:
+        return 0, 17
+    if re.fullmatch(r"\d{1,3}(?:\.0+)?", age):
+        low = high = int(age.split(".")[0])
+    elif match := re.fullmatch(r"(\d{1,3})[-–—~至到](\d{1,3})", age):
+        low, high = map(int, match.groups())
+    elif match := re.fullmatch(r"(\d{1,3})(?:以上|及以上|\+)", age):
+        low, high = int(match[1]), 120
+    elif match := re.fullmatch(r"(?:≤|<=)(\d{1,3})", age):
+        low, high = 0, int(match[1])
+    else:
+        return None
+    return (low, high) if 0 <= low <= high <= 120 else None
+
+
+def underage(value: str) -> bool:
+    bounds = age_bounds(value)
+    return bounds is not None and bounds[1] < 18
+
+
+def review_items(row: dict) -> list[str]:
+    checks = []
+    age = age_bounds(row["age_group"])
+    if not age or age[0] < 18:
+        checks.append("成年资格")
+    if row["beijing_based"] not in {"是", "是的"}:
+        checks.append("北京居住或工作学习情况")
+    if row["work_schedule"] not in {"日间固定作息为主", "日间弹性作息为主"}:
+        checks.append("日间作息")
+    if not row["willingness"].strip().startswith("愿意"):
+        checks.append("参与意愿")
+    return checks
+
+
 def candidate_view(row: dict) -> dict:
     # Apply current strata to old snapshots without mutating any stored answer.
     if row["fixed_position_ratio"]:
         row["exposure_mechanism"] = _mechanism_category(row["fixed_position_ratio"], row["indoor_daylight"])
     if _legacy_os_phone(row["phone"], row["phone_os"]):
         row["phone"] = ""
-    row["reference_only"] = reference_only(row["willingness"]) and not row["linked_participant_id"]
+    row["underage"] = underage(row["age_group"])
+    row["reference_only"] = (reference_only(row["willingness"]) or row["underage"]) and not row["linked_participant_id"]
+    row["review_items"] = [] if row["reference_only"] or row["linked_participant_id"] else review_items(row)
     if row["reference_only"]:
         for field in ("name", "phone", "wechat", "notes", "contact_next_action"):
             row[field] = ""
@@ -249,6 +289,7 @@ def import_s0(filename: str, raw: bytes, operator: str, source_id: str = "defaul
     _validate_s0(rows)
     digest = hashlib.sha256(raw).hexdigest()
     with identity_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         existing_import = conn.execute("SELECT * FROM s0_imports WHERE sha256=?", (digest,)).fetchone()
         if existing_import:
             if existing_import["source_id"] != source_id:
@@ -265,13 +306,17 @@ def import_s0(filename: str, raw: bytes, operator: str, source_id: str = "defaul
         now = now_iso()
         old_rows = [dict(row) for row in conn.execute("SELECT * FROM candidates ORDER BY linked_participant_id<>'' DESC, updated_at_utc DESC")]
         old_by_key: dict[str, dict[str, dict]] = {}
+        indexed_keys: dict[str, list[str]] = {}
 
         def index_candidate(old):
             # Raw imports remain evidence, not aliases for contacts corrected by an operator.
-            for matches in old_by_key.values():
-                matches.pop(old["candidate_uid"], None)
-            for key in _stable_keys(old.get("source_seq", ""), old.get("phone", ""), old.get("wechat", ""), old.get("s0_source_id", "default")):
-                old_by_key.setdefault(key, {})[old["candidate_uid"]] = old
+            uid = old["candidate_uid"]
+            for key in indexed_keys.get(uid, ()):
+                old_by_key[key].pop(uid, None)
+            keys = _stable_keys(old.get("source_seq", ""), old.get("phone", ""), old.get("wechat", ""), old.get("s0_source_id", "default"))
+            indexed_keys[uid] = keys
+            for key in keys:
+                old_by_key.setdefault(key, {})[uid] = old
 
         for old in old_rows:
             index_candidate(old)

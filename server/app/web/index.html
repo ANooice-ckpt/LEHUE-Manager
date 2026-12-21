@@ -47,9 +47,26 @@
   </nav>
 
   <section id="tab-overview" class="tabpage">
+    <div class="section-head desk-title"><h2>今日待办</h2><span class="muted" role="status" id="deskClock">加载中…</span></div>
+    <div id="deskStats" class="desk-stats"></div>
+    <div class="desk-layout">
+      <div class="card">
+        <div class="section-head"><h2 id="deskCount">待核对</h2>
+        <div class="row"><select aria-label="负责助理" id="deskRa"></select><select aria-label="批次" id="deskBatch"></select>
+        <input type="search" id="deskSearch" placeholder="被试编号" aria-label="筛选待办编号"></div></div>
+        <div id="deskTabs" class="row"></div>
+        <div id="deskList"></div>
+        <div id="deskPager" class="row"></div>
+      </div>
+      <div class="card" id="deskDetail" aria-live="polite"></div>
+    </div>
+    <div id="deskReturns"></div>
     <div class="grid metrics" id="metrics"></div>
     <div class="card" id="maintenanceStatus" hidden></div>
-    <div class="split"><div class="card"><h2>运行中被试</h2><div id="runningList"></div></div><div class="card"><h2>待处理异常</h2><div id="attentionList"></div></div></div>
+    <div class="split">
+      <details class="card"><summary>运行中被试 · 全部</summary><div id="runningList"></div></details>
+      <details class="card"><summary>未归档异常 · 全部</summary><div id="attentionList"></div></details>
+    </div>
   </section>
 
   <section id="tab-subjects" class="tabpage hidden">
@@ -91,6 +108,12 @@
     </div>
     <div class="card">
       <div class="section-head">
+        <div><h2>逐日采集对账</h2><div class="muted">按被试和暴露日列出问卷时间、佩戴时段、GPS 覆盖、设备与优选光谱。保留没有记录的已到日期，采集完整度与研究有效性分别核对。</div></div>
+        <a class="btn" href="/api/v1/web/study-days/export" download>下载对账 JSONL</a>
+      </div>
+    </div>
+    <div class="card">
+      <div class="section-head">
         <div><h2>每日问卷与结题问卷</h2>
           <div class="muted">仅 PI 下载。含正式问卷版本、原始回答、即时题作答、手机提交与服务器接收时刻。含研究编号和自由文本，请按敏感资料保管。</div>
         </div>
@@ -120,6 +143,15 @@
 </main>
 </div>
 
+<dialog id="timelineDialog" aria-labelledby="timelineTitle"><div class="dialog-body">
+  <div class="section-head"><h2 id="timelineTitle">采集矩阵</h2><button class="btn" data-close="timelineDialog">关闭</button></div>
+  <div id="timelineContent"></div>
+</div></dialog>
+<dialog id="followDialog" aria-labelledby="followTitle"><div class="dialog-body">
+  <div class="section-head"><h2 id="followTitle">人工跟进</h2><button class="btn" data-close="followDialog">关闭</button></div>
+  <div id="followBody" aria-live="polite"></div>
+</div></dialog>
+
 <dialog id="activityDiaryDialog" aria-labelledby="activityDiaryTitle">
   <div class="dialog-body">
     <div class="section-head">
@@ -132,7 +164,7 @@
   </div>
 </dialog>
 
-<dialog id="promoteDialog"><div class="dialog-body"><h2>赋 ID 并预约</h2><div class="dialog-grid"><label>正式三位数 ID<input id="pId" placeholder="006"></label><label>批次<input id="pBatch"></label><label>计划开始<input id="pStart" type="date"></label><label>计划结束<input id="pEnd" type="date"></label><label>设备包（可空）<input id="pPack"></label><label>负责 RA<input id="pRa"></label></div><div class="form-actions"><button class="btn" data-close="promoteDialog">取消</button><button class="btn primary" id="promoteSubmit">创建预约</button></div></div></dialog>
+<dialog id="promoteDialog"><div class="dialog-body"><h2>赋 ID 并预约</h2><div class="dialog-grid"><label>正式三位数 ID<input id="pId" placeholder="006"></label><label>批次<input id="pBatch"></label><label>计划开始<input id="pStart" type="date"></label><label>计划结束<input id="pEnd" type="date"></label><label>负责 RA<input id="pRa"></label></div><div class="form-actions"><button class="btn" data-close="promoteDialog">取消</button><button class="btn primary" id="promoteSubmit">创建预约</button></div></div></dialog>
 <dialog id="startDialog"><div class="dialog-body"><h2>启动运行</h2><div id="startDeviceFacts" class="callout"></div>
 <label><input id="s1Confirmed" type="checkbox"> 已核对外部 S1 入组问卷</label>
 <p class="muted">设备 Ready 仅代表准备测试状态。请按实验流程另行核对知情同意和入组材料。</p><div class="dialog-grid"><label>正式开始<input id="sStart" type="date"></label><label>预期结束<input id="sEnd" type="date"></label></div><div class="form-actions"><button class="btn" data-close="startDialog">取消</button><button class="btn primary" id="startSubmit">启动</button></div></div></dialog>

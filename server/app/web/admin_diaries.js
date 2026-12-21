@@ -47,7 +47,7 @@ function renderActivityDiary(entry) {
 }
 
 let activityRequest = 0;
-async function openActivityDiaries(pid) {
+async function openActivityDiaries(pid, day = "") {
   const request = ++activityRequest;
   const dialog = $('activityDiaryDialog'), select = $('activityDiaryDate'), body = $('activityDiaryBody');
   $('activityDiaryTitle').textContent = `被试 ${pid} · 活动日记`;
@@ -64,7 +64,8 @@ async function openActivityDiaries(pid) {
     select.replaceChildren(...records.map((d,i) => new Option(d.date_local + ' · Day ' + d.study_day, String(i))));
     select.onchange = () => renderActivityDiary(records[Number(select.value)]);
     $('activityDiarySelector').classList.remove('hidden');
-    renderActivityDiary(records[0]);
+    select.selectedIndex = Math.max(0,records.findIndex(x=>x.date_local===day));
+    renderActivityDiary(records[select.selectedIndex]);
   } catch (error) {
     if (request === activityRequest) body.textContent = '读取失败，请重试。' + error.message;
   }

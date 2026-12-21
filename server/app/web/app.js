@@ -35,11 +35,28 @@ async function logout(){try{await api('/api/v1/web/logout',{method:'POST',body:'
 async function loadTab(name){try{if(name==='overview')await renderDashboard();if(name==='subjects')await renderSubjects();if(name==='candidates')await renderCandidates();if(name==='qc')await renderDailyQc();if(name==='devices')await renderDevices();if(name==='incidents')await renderIncidents();if(name==='system')await renderUsers()}catch(e){toast(e.message)}}
 
 async function renderDashboard(){
-  const d=await api('/api/v1/web/dashboard');
+  const request=++deskRequest;
+  let d;
+  try {
+    d=await api('/api/v1/web/dashboard');
+  } catch(e) {
+    if(request===deskRequest) {
+      $('deskClock').textContent='刷新失败，旧数据仅供参考，请刷新后再操作。';
+      $('deskClock').classList.add('desk-error');
+      $('deskDetail').replaceChildren();
+      $('deskList').replaceChildren();
+      desk=null;
+    }
+    throw e;
+  }
+  if(request!==deskRequest)return;
+  drawDesk(d.workbench,d.running||[]);
   renderMaintenance(d.maintenance);
-  const labels=[['候选池','candidates'],['已预约','scheduled'],['运行中','running'],['未归档异常','open_incidents'],['可用设备包','available_packs'],['已有GPS被试','gps_subjects'],['当前任务问卷','questionnaire_today']];
-  $('metrics').innerHTML=labels.map(([l,k])=>`<div class="metric"><div class="label">${l}</div><div class="value">${d.metrics[k]??0}</div></div>`).join('');
-  $('runningList').innerHTML=d.running.length?d.running.map(x=>`<div class="issue"><div class="issue-title"><strong>${esc(x.participant_id)}</strong>${badge(x.status)}</div><p>${esc(x.pack_id||'未绑定设备')} · GPS ${x.gps_last_received_at_utc?`最近 ${fmtTime(x.gps_last_received_at_utc)}`:'暂无回传'} · 当前任务问卷 ${x.questionnaire_today_completed||0}/${x.questionnaire_today_expected??2}</p></div>`).join(''):'<div class="muted">暂无运行中被试</div>';
+  const labels=[['参考调查及候选','candidates'],['已预约','scheduled'],['运行中','running'],['未归档异常','open_incidents'],['可用设备包','available_packs'],['已有GPS被试','gps_subjects'],['就绪','ready']];
+  // The legacy API includes Ready in scheduled. The two filter buttons are disjoint.
+  const metrics={...d.metrics,scheduled:Math.max(0,(d.metrics.scheduled??0)-(d.metrics.ready??0))};
+  $('metrics').innerHTML=labels.map(([l,k])=>`<button class="metric" data-metric="${k}"><span class="label">${l}</span><span class="value">${metrics[k]??0}</span></button>`).join('');
+  $('runningList').innerHTML=d.running.length?d.running.map(x=>`<div class="issue"><div class="issue-title"><button class="btn small" data-detail-id="${esc(x.participant_id)}">${esc(x.participant_id)} · 采集矩阵</button>${badge(x.status)}</div><p>${esc(x.pack_id||'未绑定设备')} · GPS ${x.gps_last_received_at_utc?`最近 ${fmtTime(x.gps_last_received_at_utc)}`:'暂无回传'} · 当前任务问卷 ${x.questionnaire_today_completed||0}/${x.questionnaire_today_expected??2}</p></div>`).join(''):'<div class="muted">暂无运行中被试</div>';
   $('attentionList').innerHTML=d.incidents.length?d.incidents.map(x=>`<div class="issue"><div class="issue-title"><strong>${esc(x.participant_id||'—')} · ${esc(x.summary||x.incident_type)}</strong>${incidentBadge(x.status)}</div><p>${esc(x.source)} · ${esc(x.date_local)}</p></div>`).join(''):'<div class="muted">暂无未归档异常</div>';
 }
 

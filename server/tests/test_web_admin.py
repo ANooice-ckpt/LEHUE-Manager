@@ -191,9 +191,8 @@ def test_web_admin_flow(monkeypatch):
             incident_group = client.get('/api/v1/web/incidents').json()[0]
             assert incident_group['participant_id'] == '001' and incident_group['date_local'] == '2026-09-02'
             assert incident_group['open_count'] == 2 and incident_group['issue_count'] == 2
-            assert '有 2 项需要确认' in incident_group['contact_text']
-            assert 'GPS offline' in incident_group['contact_text']
-            assert 'Lighting missing' in incident_group['contact_text']
+            assert not incident_group['contact_allowed'] and incident_group['contact_text'] == ''
+            assert {i['summary'] for i in incident_group['issues']} == {'GPS offline', 'Lighting missing'}
             incident_uid = incident_group['issues'][0]['incident_uid']
             assert client.post(f'/api/v1/web/incidents/{incident_uid}/status', json={'status':'handling'}, headers=h).status_code == 400
             with dbmod.db() as conn:

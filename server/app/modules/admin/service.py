@@ -13,6 +13,7 @@ from app.core.audit import audit, record_audit
 from app.core.operations import maintenance_status, monitored
 from app.modules.acquisition_qc import service as acquisition_qc
 from app.modules.device import service as devices
+from app.modules.device import checks as device_checks
 from app.modules.device.service import list_devices, list_device_assignments, upsert_device, update_device_flow
 from app.modules.study.schedule import study_schedule
 from app.modules.study import closeout
@@ -64,8 +65,8 @@ def questionnaire_export() -> tuple[bytes, int]:
     return b"".join(lines), len(lines)
 
 
-def _apply_schedule(conn, subjects):
-    current = datetime.now(ZoneInfo(settings.study_timezone))
+def _apply_schedule(conn, subjects, current=None):
+    current = current or datetime.now(ZoneInfo(settings.study_timezone))
     completed = {tuple(row) for row in conn.execute(
         "SELECT participant_id,form_key,date_local FROM questionnaire_responses WHERE form_key IN ('morning','evening')"
     )}
@@ -82,27 +83,30 @@ def _apply_schedule(conn, subjects):
 
 
 def dashboard() -> dict[str, Any]:
+    from . import workbench
+    now = workbench.clock()
     with identity_db() as conn:
         candidates = conn.execute("SELECT COUNT(*) n FROM candidates WHERE in_latest_snapshot=1 OR linked_participant_id IS NOT NULL").fetchone()["n"]
     with db() as conn:
+        conn.execute("BEGIN")
         active = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status='running'").fetchone()["n"]
         scheduled = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status IN ('scheduled','ready')").fetchone()["n"]
         ready = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status='ready'").fetchone()["n"]
         open_incidents = conn.execute("SELECT COUNT(*) n FROM incidents WHERE status!='closed'").fetchone()["n"]
         available_packs = conn.execute("SELECT COUNT(*) n FROM device_packs WHERE status='available'").fetchone()["n"]
-        gps_subjects = conn.execute("SELECT COUNT(DISTINCT participant_id) n FROM gps_usable_locations").fetchone()["n"]
-        recent_incidents = [dict(r) for r in conn.execute("SELECT * FROM incidents WHERE status!='closed' ORDER BY updated_at_utc DESC LIMIT 12")]
+        gps_subjects = conn.execute("SELECT COUNT(*) n FROM participants p WHERE EXISTS (SELECT 1 FROM gps_usable_locations g WHERE g.participant_id=p.participant_id)").fetchone()["n"]
+        recent_incidents = [dict(r) for r in conn.execute("SELECT * FROM incidents WHERE status!='closed' ORDER BY updated_at_utc DESC,id DESC")]
         running = [dict(r) for r in conn.execute("SELECT * FROM study_subjects WHERE status='running' ORDER BY start_date, participant_id")]
-        _apply_schedule(conn, running)
+        _apply_schedule(conn, running, now)
         questionnaire_today = sum(s["questionnaire_today_completed"] for s in running)
-        running = running[:30]
+        board = workbench.overview(conn, running, now)
         for s in running:
-            s["gps_last_received_at_utc"] = gps_service.latest_online_state(conn, s["participant_id"])["last_received_at_utc"]
             s["portal_enabled"] = bool(s.get("portal_token_id"))
             for secret_field in ("portal_token_id", "portal_token_salt", "portal_token_hash", "portal_token_ciphertext", "portal_token_created_at_utc"):
                 s.pop(secret_field, None)
     return {
         "maintenance": maintenance_status(),
+        "workbench": board,
         "metrics": {
             "candidates": candidates,
             "scheduled": scheduled,
@@ -296,7 +300,8 @@ def onboarding_card(participant_id: str, operator: str, origin: str) -> dict:
             "请按提示开启定位、允许后台运行，并检查问卷通知权限。\n"
             f"仅在主试安排使用备用 OwnTracks 时，按 HTTP / Move 模式设置。\n地址：{endpoint}\n用户名：{participant_id}\n"
             f"密码：{credentials['gps_password']}\n目标间隔 10 秒。请勿同时运行两种定位工具。\n"
-            "教学请完成一次定位回传，并按 10 秒间隔试录光照，保存和上传含时间与光谱的设备原件。\n\n"
+            + ("目前仅做手机预检。请完成一次定位回传，核对后可暂停定位，待主试发放设备包再进行光谱短测。\n\n"
+               if subject["phone_only"] else "教学请完成一次定位回传，并按 10 秒间隔试录光照，保存和上传含时间与光谱的设备原件。\n\n") +
             "正式首日直接开录、断开蓝牙并佩戴。此后醒来先点一下此刻困倦程度，"
             "再用厂商应用保存昨天原件、启动今天记录、断开蓝牙并佩戴。"
             "随后完成晨间问卷并上传昨天原件，上传失败可稍后重试。睡前填问卷并按教学要求放置、充电。活动日记可跳过。"
@@ -314,8 +319,11 @@ def owntracks_config(participant_id: str, platform: str, operator: str) -> dict:
 
 
 def prepare_subject(participant_id: str, data: dict[str, Any], operator: str, origin: str) -> dict:
+    phone_only = data.get("phone_only") is True
     pack = str(data.get("pack_id") or "").strip().upper()
-    if not pack:
+    if phone_only and pack:
+        raise ValueError("手机预检不分配设备包")
+    if not phone_only and not pack:
         raise ValueError("an available device pack is required")
     gps_secret = generate_secret()
     gps_salt, gps_hash = hash_secret(gps_secret)
@@ -327,38 +335,51 @@ def prepare_subject(participant_id: str, data: dict[str, Any], operator: str, or
         subject = conn.execute("SELECT * FROM study_subjects WHERE participant_id=?", (participant_id,)).fetchone()
         if not subject:
             raise ValueError("participant not found")
-        if subject["status"] != "scheduled" or subject["preparation_started_at_utc"]:
+        binding = bool(subject["phone_only"] and subject["preparation_started_at_utc"] and not subject["pack_id"])
+        if subject["status"] != "scheduled" or (subject["preparation_started_at_utc"] and (not binding or phone_only)):
             raise ValueError("only an unprepared scheduled participant can enter preparation")
         check_revision(subject, data)
-        device = conn.execute("SELECT * FROM device_packs WHERE pack_id=?", (pack,)).fetchone()
-        check_revision(device, data, "pack_revision")
-        if not device or device["status"] != "available" or device["current_participant_id"]:
-            raise ValueError("device pack is not available")
-        conn.execute(
-            "INSERT INTO participants(participant_id,secret_salt,secret_hash,secret_ciphertext,is_active,created_at_utc) VALUES(?,?,?,?,1,?) "
-            "ON CONFLICT(participant_id) DO UPDATE SET secret_salt=excluded.secret_salt,secret_hash=excluded.secret_hash,secret_ciphertext=excluded.secret_ciphertext,is_active=1",
-            (participant_id, gps_salt, gps_hash, encrypt_credential(gps_secret), now),
-        )
-        delivery_method = str(data.get("delivery_method") or "").strip()
-        tracking_number = str(data.get("tracking_number") or "").strip()
-        logistics_status = "outbound" if delivery_method else "in_use"
-        conn.execute(
-            """UPDATE study_subjects SET pack_id=?,preparation_started_at_utc=?,delivery_method=?,
-               logistics_status=?,tracking_number=?,portal_token_id=?,portal_token_salt=?,portal_token_hash=?,
-               portal_token_ciphertext=?,portal_token_created_at_utc=?,updated_at_utc=? WHERE participant_id=?""",
-            (pack, now, delivery_method, logistics_status, tracking_number, selector, portal_salt, portal_hash,
-             encrypt_credential(f"{selector}.{portal_secret}"), now, now, participant_id),
-        )
-        claimed = conn.execute(
-            """UPDATE device_packs SET status=?,current_participant_id=?,issued_date=?,returned_date='',expected_return_date=?,updated_at_utc=?
-               WHERE pack_id=? AND status='available' AND current_participant_id=''""",
-            (logistics_status, participant_id, local_today(), subject["expected_end"], now, pack),
-        )
-        if claimed.rowcount != 1:
-            raise ValueError("device pack is no longer available")
-        devices.start_assignment(conn, participant_id, device, subject["expected_start"] or local_today(),
-                                 now, "initial assignment", operator, now)
-        record_audit(conn, operator, "participant.prepare", "participant", participant_id, {"pack_id": pack, "logistics_status": logistics_status})
+        gps_ok = binding and preparation_results(conn, participant_id, subject["preparation_started_at_utc"])[0]
+        checks = device_checks.check_enrollment(conn, subject, data, operator, now, phone_only=phone_only, gps_ok=gps_ok)
+        if not binding:
+            conn.execute(
+                "INSERT INTO participants(participant_id,secret_salt,secret_hash,secret_ciphertext,is_active,created_at_utc) VALUES(?,?,?,?,1,?) "
+                "ON CONFLICT(participant_id) DO UPDATE SET secret_salt=excluded.secret_salt,secret_hash=excluded.secret_hash,secret_ciphertext=excluded.secret_ciphertext,is_active=1",
+                (participant_id, gps_salt, gps_hash, encrypt_credential(gps_secret), now),
+            )
+            conn.execute(
+                """UPDATE study_subjects SET preparation_started_at_utc=?,portal_token_id=?,portal_token_salt=?,
+                   portal_token_hash=?,portal_token_ciphertext=?,portal_token_created_at_utc=?,updated_at_utc=? WHERE participant_id=?""",
+                (now, selector, portal_salt, portal_hash, encrypt_credential(f"{selector}.{portal_secret}"), now, now, participant_id),
+            )
+        if phone_only:
+            record_audit(conn, operator, "participant.phone.prepare", "participant", participant_id, checks)
+        else:
+            device = conn.execute("SELECT * FROM device_packs WHERE pack_id=?", (pack,)).fetchone()
+            check_revision(device, data, "pack_revision")
+            if not device or device["status"] != "available" or device["current_participant_id"]:
+                raise ValueError("device pack is not available")
+            delivery_method = str(data.get("delivery_method") or "").strip()
+            tracking_number = str(data.get("tracking_number") or "").strip()
+            logistics_status = "outbound" if delivery_method else "in_use"
+            conn.execute(
+                """UPDATE study_subjects SET pack_id=?, delivery_method=?, logistics_status=?,
+                   tracking_number=?,updated_at_utc=? WHERE participant_id=?""",
+                (pack, delivery_method, logistics_status, tracking_number, now, participant_id),
+            )
+            claimed = conn.execute(
+                """UPDATE device_packs SET status=?,current_participant_id=?,issued_date=?,returned_date='',expected_return_date=?,updated_at_utc=?
+                   WHERE pack_id=? AND status='available' AND current_participant_id=''""",
+                (logistics_status, participant_id, local_today(), subject["expected_end"], now, pack),
+            )
+            if claimed.rowcount != 1:
+                raise ValueError("device pack is no longer available")
+            devices.start_assignment(conn, participant_id, device, subject["expected_start"] or local_today(),
+                                     now, "initial assignment", operator, now)
+            if binding:
+                device_checks.reset_light_test(conn, participant_id, now)
+            record_audit(conn, operator, "participant.prepare", "participant", participant_id,
+                         {"pack_id": pack, "logistics_status": logistics_status, **checks})
     return onboarding_card(participant_id, operator, origin)
 
 
@@ -377,9 +398,14 @@ def cancel_preparation(participant_id: str, data: dict[str, Any], operator: str)
             raise ValueError("only a prepared scheduled/Ready participant can be cancelled")
         check_revision(subject, data)
         pack = subject["pack_id"]
+        if subject["phone_only"] and sent:
+            raise ValueError("尚未发放设备包，请仅取消手机预检")
         pack_status = "returning" if sent else "available"
         conn.execute(
             """UPDATE study_subjects SET status='scheduled',pack_id='',preparation_started_at_utc='',ready_at_utc='',
+               phone_only=0,consent_confirmed_at_utc='',consent_confirmed_by='',s1_confirmed_at_utc='',s1_confirmed_by='',
+               phone_checked_at_utc='',phone_checked_by='',phone_check_exception='',preparation_override_reason='',
+               light_test_since_utc='',light_test_floor=0,
                delivery_method='',logistics_status=?,tracking_number='',portal_token_id='',portal_token_salt='',
                portal_token_hash='',portal_token_ciphertext='',portal_token_created_at_utc='',close_notes=?,updated_at_utc=?
                WHERE participant_id=?""",
@@ -408,7 +434,6 @@ def cancel_preparation(participant_id: str, data: dict[str, Any], operator: str)
 
 
 def start_subject(participant_id: str, data: dict[str, Any], operator: str, origin: str):
-    confirmed_s1 = data.get("s1_confirmed") is True
     start = str(data.get("start_date") or "").strip()
     end = str(data.get("end_date") or "").strip()
     if not start or not end:
@@ -427,6 +452,17 @@ def start_subject(participant_id: str, data: dict[str, Any], operator: str, orig
         if sub["status"] != "ready":
             raise ValueError("participant is not Ready; check GPS and the Lighting teaching upload")
         check_revision(sub, data)
+        duration = (end_day - start_day).days + 1
+        if sub["phone_only"]:
+            raise ValueError("尚未发放设备，不能正式开始")
+        if ((settings.runtime_env == "prod" or "duration_confirmed" in data)
+                and (duration != 14 or duration != device_checks.planned_days(sub))
+                and data.get("duration_confirmed") is not True):
+            raise ValueError(f"请核对非标准实验周期，共 {duration} 天")
+        checks = device_checks.check_enrollment(
+            conn, sub, data, operator, now, starting=True,
+            gps_ok=preparation_results(conn, participant_id, sub["preparation_started_at_utc"])[0],
+        )
         requested_pack = str(data.get("pack_id") or "").strip().upper()
         if requested_pack and requested_pack != sub["pack_id"]:
             raise ValueError("device pack cannot be changed while starting; use replace-device first")
@@ -455,8 +491,8 @@ def start_subject(participant_id: str, data: dict[str, Any], operator: str, orig
             )
         conn.execute(
             """UPDATE study_subjects SET status='running',pack_id=?,start_date=?,end_date=?,updated_at_utc=?,
-               formal_started_at_utc=?,s1_confirmed_at_utc=?,s1_confirmed_by=? WHERE participant_id=?""",
-            (pack, start, end, now, now, now if confirmed_s1 else "", operator if confirmed_s1 else "", participant_id),
+               formal_started_at_utc=? WHERE participant_id=?""",
+            (pack, start, end, now, now, participant_id),
         )
         conn.execute(
             """UPDATE device_assignments SET effective_from_date=?
@@ -466,7 +502,7 @@ def start_subject(participant_id: str, data: dict[str, Any], operator: str, orig
         conn.execute("UPDATE device_packs SET status='in_use',current_participant_id=?,issued_date=?,expected_return_date=?,updated_at_utc=? WHERE pack_id=?", (participant_id,start,end,now,pack))
         conn.execute("UPDATE study_subjects SET logistics_status='in_use' WHERE participant_id=?", (participant_id,))
         record_audit(conn, operator, "participant.start", "participant", participant_id,
-          {"pack_id": pack, "start_date": start, "end_date": end, "s1_confirmed": confirmed_s1})
+          {"pack_id": pack, "start_date": start, "end_date": end, "duration": duration, **checks})
     return onboarding_card(participant_id, operator, origin)
 
 

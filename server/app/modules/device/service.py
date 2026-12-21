@@ -9,9 +9,21 @@ from zoneinfo import ZoneInfo
 from app.core import config
 from app.core.audit import audit, record_audit
 from app.core.db import check_revision, db
+from . import checks
 
 
 PACK_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,15}$")
+
+
+def _check_serials(conn, pack, light, ax3):
+    for field, value, label in (("light_serial", light, "光谱仪"), ("ax3_serial", ax3, "AX3")):
+        if value:
+            other = conn.execute(
+                f"SELECT pack_id FROM device_packs WHERE pack_id<>? AND trim({field})=? COLLATE NOCASE LIMIT 1",
+                (pack, value.strip()),
+            ).fetchone()
+            if other:
+                raise ValueError(f"{label}序列号已在 {other['pack_id']} 登记，请先核对原设备")
 
 
 def _utc(value: str) -> datetime:
@@ -23,6 +35,8 @@ def _utc(value: str) -> datetime:
 
 def start_assignment(conn, participant_id, device, day, effective_utc, reason, operator, now):
     """Claim [effective_utc, infinity) after closing the previous assignment in the same transaction."""
+    if device["ax3_pending_assignment"]:
+        raise ValueError("请完成上次 AX3 取数确认后再发放")
     start = _utc(effective_utc)
     previous = conn.execute(
         """SELECT participant_id,pack_id,effective_to_utc FROM device_assignments
@@ -31,6 +45,8 @@ def start_assignment(conn, participant_id, device, day, effective_utc, reason, o
     for row in previous:
         if not row["effective_to_utc"] or _utc(row["effective_to_utc"]) > start:
             raise ValueError(f"交接时间与历史分配重叠，请核对设备 {row['pack_id']} 和被试 {row['participant_id']}")
+    if config.settings.runtime_env == "prod":
+        _check_serials(conn, device["pack_id"], device["light_serial"], device["ax3_serial"])
     conn.execute(
         """INSERT INTO device_assignments(participant_id,pack_id,effective_from_date,effective_from_utc,
            reason,assigned_by,created_at_utc,light_serial,ax3_serial) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -50,7 +66,11 @@ def assigned_serials(conn, subject):
 
 def list_devices():
     with db() as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM device_packs ORDER BY pack_id")]
+        return [dict(r) for r in conn.execute(
+            """SELECT p.*, a.participant_id ax3_pending_participant_id, a.ax3_serial ax3_pending_serial
+               FROM device_packs p LEFT JOIN device_assignments a ON a.id=p.ax3_pending_assignment
+               ORDER BY p.pack_id"""
+        )]
 
 
 def list_device_assignments(participant_id: str = ""):
@@ -88,6 +108,11 @@ def upsert_device(data: dict[str, Any], operator: str):
         if (existing and existing["status"] in {"in_use", "outbound", "returning"}
                 and tuple(fields[:2]) != (existing["light_serial"], existing["ax3_serial"])):
             raise ValueError("设备仍在外，不能改写序列号；请办理换机或收回后登记换件")
+        if existing and existing["ax3_pending_assignment"] and (
+                requested_status == "available" or fields[1] != existing["ax3_serial"]):
+            raise ValueError("请先核对 AX3 取数结果，再重新发放或更换腕表")
+        if not existing or tuple(fields[:2]) != (existing["light_serial"], existing["ax3_serial"]):
+            _check_serials(conn, pack, fields[0], fields[1])
         conn.execute(
             """INSERT INTO device_packs(pack_id,status,current_participant_id,light_serial,ax3_serial,notes,updated_at_utc)
                VALUES(?,?,'',?,?,?,?) ON CONFLICT(pack_id) DO UPDATE SET status=excluded.status,light_serial=excluded.light_serial,ax3_serial=excluded.ax3_serial,notes=excluded.notes,updated_at_utc=excluded.updated_at_utc""",
@@ -112,6 +137,7 @@ def update_device_flow(pack_id: str, action: str, operator: str, changes: dict |
             raise ValueError("device pack not found")
         check_revision(device, changes or {})
         if action == "confirm-returned" and device["status"] == "returning":
+            checks.mark_returned(conn, device)
             conn.execute("UPDATE device_packs SET status='returned',returned_date=?,updated_at_utc=? WHERE pack_id=?", (datetime.now(ZoneInfo(config.settings.study_timezone)).date().isoformat(), now, pack_id))
             # A replacement can leave multiple packs in the participant's hands.
             # Returning the newer one first must not make the older one disappear.
@@ -124,7 +150,18 @@ def update_device_flow(pack_id: str, action: str, operator: str, changes: dict |
                 (now, device["current_participant_id"], pack_id),
             )
             status = "returned"
+        elif action == "review-ax3" and device["status"] in {"returned", "repair", "disabled"}:
+            checks.review_ax3(conn, device, changes or {}, operator, now)
+            status = device["status"]
         elif action == "make-available" and device["status"] == "returned":
+            if device["ax3_pending_assignment"]:
+                if config.settings.runtime_env == "test" and not (changes or {}).get("ax3_review_status") and (
+                        changes is None or (not device["ax3_serial"] and "assignment_id" not in changes)):
+                    # Only the old TEST fixtures without a checklist may return
+                    # simulated hardware. Never silently attest a backup.
+                    changes = {"assignment_id": device["ax3_pending_assignment"], "ax3_review_status": "exception",
+                               "ax3_review_note": "旧版 TEST 模拟周转，未核对取数"}
+                checks.review_ax3(conn, device, changes or {}, operator, now)
             conn.execute("UPDATE device_packs SET status='available',current_participant_id='',updated_at_utc=? WHERE pack_id=?", (now, pack_id))
             status = "available"
         else:
@@ -220,6 +257,13 @@ def replace_subject_device(participant_id: str, data: dict[str, Any], operator: 
         )
         start_assignment(conn, participant_id, replacement, effective_date, effective_utc, reason, operator, now)
         conn.execute("UPDATE study_subjects SET pack_id=?,updated_at_utc=? WHERE participant_id=?", (new_pack, now, participant_id))
+        if preparation:
+            checks.reset_light_test(conn, participant_id, now)
+        else:
+            # A real handover must be recorded even if verification is still outstanding.
+            conn.execute("""UPDATE device_assignments SET swap_check='pending'
+                            WHERE participant_id=? AND pack_id=? AND effective_to_utc=''""",
+                         (participant_id, new_pack))
         conn.execute(
             "UPDATE device_packs SET status='returning',updated_at_utc=? WHERE pack_id=? AND current_participant_id=?",
             (now, old_pack, participant_id),
@@ -227,4 +271,5 @@ def replace_subject_device(participant_id: str, data: dict[str, Any], operator: 
         record_audit(conn, operator, "participant.device.replace", "participant", participant_id,
                      {"old_pack": old_pack, "new_pack": new_pack, "effective_date": effective_date,
                       "effective_from_utc": effective_utc, "reason": reason})
-    return {"ok": True, "participant_id": participant_id, "old_pack": old_pack, "pack_id": new_pack, "effective_date": effective_date}
+    return {"ok": True, "participant_id": participant_id, "old_pack": old_pack, "pack_id": new_pack,
+            "effective_date": effective_date, "repeat_teaching": preparation}

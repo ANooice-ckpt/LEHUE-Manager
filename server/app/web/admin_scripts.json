@@ -9,5 +9,6 @@
   "admin_incidents.js",
   "admin_traccar.js",
   "admin_skip_preparation.js",
+  "admin_workbench.js",
   "admin_init.js"
 ]

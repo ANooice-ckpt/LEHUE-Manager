@@ -52,6 +52,12 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
    if(u.pathname==='/api/v1/web/me')return json({username:'test',role:'pi',date_local:'2026-09-15',csrf_token:'test'});
    if(u.pathname==='/api/v1/web/dashboard')return json({metrics:{},running:[],incidents:[]});
    if(u.pathname==='/api/v1/web/candidates')return json(candidates);
+   if(u.pathname==='/api/v1/web/recruitment')return json({
+     totals:{assigned:3,started:2,completed:1},sources:['S0 / pilot'],batches:['B'],
+     enrolled:{total:2,age35:1},completed:{total:1},
+     reports:[{id:'001',status:'unknown',completed:false,revision:0},{id:'002',status:'requested',completed:true,revision:1}]
+   });
+   if(u.pathname==='/api/v1/web/recruitment/reports/002')return json({status:'delivered',revision:2});
    if(u.pathname.endsWith('/contact'))return json({ok:true});
    if(u.pathname==='/api/v1/web/devices')return json(method==='GET'?devices:{ok:true});
    if(u.pathname.endsWith('/flow') || u.pathname.endsWith('/replace-device'))return json({ok:true});
@@ -96,10 +102,41 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
   await page.click('[data-tab="candidates"]');
   await page.waitForSelector('[data-edit-candidate="c-blank-2"]');
   assert.equal(await page.locator('#candidateRows tr').count(),2);
-  const replies=['follow_up','明天联系'];page.on('dialog',dialog=>dialog.accept(replies.shift()||''));
-  await Promise.all([page.waitForResponse('**/c-blank-2/contact'),page.locator('#candidateRows tr').nth(1).getByText('记录联系',{exact:true}).click()]);
+  page.on('dialog',dialog=>dialog.accept());
+  await page.locator('#candidateRows tr').nth(1).getByText('记录联系',{exact:true}).click();
+  await page.selectOption('#candidateOutcome','follow_up');
+  await page.fill('#candidateFollowup','明天联系');
+  await Promise.all([page.waitForResponse('**/c-blank-2/contact'),page.click('#candidateContactSave')]);
+  assert.deepEqual(calls.find(x=>x.url.endsWith('/c-blank-2/contact')).body,{outcome:'follow_up',next_action:'明天联系'});
   assert(calls.some(x=>x.url.endsWith('/c-blank-2/contact')));
   assert(!calls.some(x=>x.url.endsWith('/c-blank-1/contact')));
+  await page.locator('#recruitment > summary').click();
+  await page.waitForSelector('#reportSelect');
+  await page.locator('#recruitResults details summary').click();
+  assert.match(await page.locator('#recruitResults').innerText(),/固定位置 × 日光受限/);
+  await page.selectOption('#reportSelect','001');
+  assert.equal(await page.locator('#reportChoice option[value=delivered]').isDisabled(),true);
+  await page.selectOption('#reportSelect','002');
+  await page.selectOption('#reportChoice','delivered');
+  await Promise.all([page.waitForResponse('**/recruitment/reports/002'),page.click('#reportSave')]);
+  assert.deepEqual(calls.find(x=>x.url.endsWith('/reports/002')).body,{status:'delivered',revision:1});
+  await page.click('[data-promote="c-blank-1"]');
+  assert.equal(await page.locator('#pPack').count(),0);
+  await page.fill('#pStart','2026-09-20');
+  assert.equal(await page.inputValue('#pEnd'),'2026-10-03');
+  await page.click('[data-close="promoteDialog"]');
+  candidates.push(...Array.from({length:1000},(_,i)=>({
+    candidate_uid:'pool-'+i,name:'sample-'+i,in_latest_snapshot:1,contact_outcome:'uncontacted'
+  })));
+  await page.evaluate(()=>renderCandidates());
+  assert.equal(await page.locator('#candidateRows tr').count(),50);
+  await page.click('#candidateNext');
+  assert.equal(await page.locator('#candidateRows tr').count(),50);
+  await page.fill('#candidateSearch','sample-999');
+  assert.equal(await page.locator('#candidateRows tr').count(),1);
+  await page.click('[data-edit-candidate="pool-999"]');
+  assert.equal(await page.inputValue('#eName'),'sample-999');
+  await page.click('[data-close="candidateEditDialog"]');
   await page.click('[data-tab="devices"]');
   await page.click('[data-edit-device="D01"]');
   assert.equal(await page.inputValue('#dLight'),'LIGHT-01');

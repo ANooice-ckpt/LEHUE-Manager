@@ -22,11 +22,14 @@ from app.core.web_security import (
     require_pi,
     require_pi_write,
 )
-from . import activity, service
+from . import activity, service, recruitment, workbench, followups
 from .backup import create_system_backup
 from app.core.owntracks import config_bytes, config_filename
 
 router = APIRouter()
+router.include_router(recruitment.router)
+router.include_router(workbench.router)
+router.include_router(followups.router)
 WEB_ROOT = Path(__file__).resolve().parents[2] / "web"
 INDEX = WEB_ROOT / "index.html"
 LEAFLET_ROOT = WEB_ROOT / "vendor" / "leaflet-1.9.4"

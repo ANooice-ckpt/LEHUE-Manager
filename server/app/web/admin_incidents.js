@@ -16,7 +16,7 @@ function incidentRow(group, index) {
       ${esc(issue.source)} · ${esc(issue.summary || issue.incident_type)} ${hold}</span>`;
   }).join('');
   const copy = open && group.contact_allowed
-    ? `<button class="btn small" data-incident-contact="${index}">复制联系文本</button>` : '';
+    ? `<button class="btn small" data-incident-contact="${index}">预览联系文本</button>` : '';
   return `<div class="incident-row ${open ? '' : 'archived'}"><div class="incident-main">
     <div><strong>${esc(group.participant_id || '—')} · ${esc(group.date_local || '未指定日期')}</strong>
     <span class="badge ${open ? 'danger' : ''}">${open ? '未归档' : '已归档'}</span>
@@ -57,7 +57,7 @@ $('incidentList').addEventListener('click', async event => {
   const {incidentContact, igroup, resolveHold} = button.dataset;
   if (incidentContact !== undefined) {
     const group = incidentGroups[incidentContact];
-    return copyContact(group.participant_id, group.contact_text, group.date_local);
+    return previewQcContact(group.participant_id, group.date_local, true);
   }
   const group = incidentGroups[igroup];
   const status = resolveHold || group.status === 'open' ? 'closed' : 'open';

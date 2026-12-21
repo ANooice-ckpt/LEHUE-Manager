@@ -532,6 +532,13 @@ def init_db() -> None:
         _ensure_questionnaire_columns(conn)
         _ensure_diary_columns(conn)
         _ensure_field_operations(conn)
+        from app.modules.device import checks
+        from app.modules.acquisition_qc import upgrade
+        from app.modules.admin import followups, recruitment
+        checks.migrate(conn)
+        upgrade.migrate(conn)
+        followups.migrate(conn)
+        recruitment.migrate(conn)
         _normalize_incident_statuses(conn)
         _normalize_subject_statuses(conn)
         _normalize_device_statuses(conn)
