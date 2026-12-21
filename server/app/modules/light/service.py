@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import os
@@ -7,7 +9,9 @@ import re
 import secrets
 import tempfile
 import threading
+import zipfile
 from datetime import date, datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
 from app.core.config import settings
@@ -44,7 +48,7 @@ def normalize_date(value: str) -> str:
 def parse_light_path(filename: str, path: Path, date_local: str = "", *, is_test: bool = False) -> dict:
     return parse_file(
         filename, path, date_local, study_timezone=settings.study_timezone,
-        require_spectrum=settings.runtime_env == "prod" and not is_test,
+        require_spectrum=settings.runtime_env == "prod" and not is_test, teaching=is_test,
     )
 
 
@@ -308,6 +312,16 @@ def _write_qc(conn, row, summary, *, key: str, uploaded_at: str, verified_at: st
     )
     if row["is_test"]:
         refresh_subject_ready(conn, row["participant_id"], now_iso())
+    else:
+        # Side table keeps hour-level research metadata out of participant
+        # responses and operational SELECT * scans. Persist with the raw QC.
+        conn.execute(
+            """INSERT INTO lighting_hourly_qc(upload_uid,study_timezone,hours_json)
+               VALUES(?,?,?) ON CONFLICT(upload_uid) DO UPDATE SET
+               study_timezone=excluded.study_timezone,hours_json=excluded.hours_json""",
+            (row["upload_uid"], settings.study_timezone,
+             json.dumps(summary.get("hourly_qc", []), separators=(",", ":"))),
+        )
     return _upload_row(conn, row["upload_uid"])
 
 
@@ -631,6 +645,52 @@ def list_uploads(participant_id: str = "", date_local: str = "") -> list[dict]:
                          date_local DESC,participant_id,uploaded_at_utc DESC,id DESC LIMIT 1000""", params,
         )
         return [_public_upload(row) for row in rows]
+
+
+def export_hourly_qc() -> tuple[bytes, int]:
+    """One file per attempt in the manifest. Never pool overlapping uploads."""
+    archive = io.BytesIO()
+    file_count = 0
+    common = ("participant_id", "date_local", "upload_uid")
+    fields = ("hour", "clock_date", "clock_hour", "observed_bins", "missing_bins", "valid_bins",
+              "spectrum_bins", "saturated_bins", "longest_spectrum_gap_seconds")
+    manifest = io.StringIO(newline="")
+    inventory = csv.writer(manifest)
+    inventory.writerow(common + ("study_timezone", "parser_version", "quality", "eligible", "preferred",
+                                 "hourly_status", "rows"))
+    visible = """
+        SELECT f.participant_id, f.date_local, f.upload_uid, f.id, f.parser_version, f.upload_status,
+               f.quality, f.valid_pct, f.parse_error, f.coverage_minutes, f.original_filename,
+               q.study_timezone, q.hours_json
+        FROM lighting_files f JOIN study_subjects s ON s.participant_id=f.participant_id
+        LEFT JOIN lighting_hourly_qc q ON q.upload_uid=f.upload_uid
+        WHERE s.status IN ('running','completed') AND f.is_test=0 AND f.upload_status='qc'
+              AND f.date_local BETWEEN COALESCE(NULLIF(s.start_date,''),s.expected_start)
+                                  AND COALESCE(NULLIF(s.final_end,''),NULLIF(s.end_date,''),s.expected_end)
+        ORDER BY f.participant_id, f.date_local, f.id"""
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        with bundle.open("lighting_hours.csv", "w") as raw, io.TextIOWrapper(
+            raw, encoding="utf-8-sig", newline=""
+        ) as output, db() as conn:
+            writer = csv.writer(output)
+            writer.writerow(common + fields)
+            items = (dict(row) for row in conn.execute(visible))
+            for _, group in groupby(items, key=lambda r: (r["participant_id"], r["date_local"])):
+                files = list(group)
+                preferred = min(files, key=quality_rank)
+                for row in files:
+                    file_count += 1
+                    key = [row[k] for k in common]
+                    if key[0].lstrip().startswith(("=", "+", "-", "@")):
+                        key[0] = "'" + key[0]
+                    hours = json.loads(row["hours_json"] or "[]")
+                    status = "available" if hours else ("legacy" if row["hours_json"] is None else "unavailable")
+                    inventory.writerow(key + [row["study_timezone"], row["parser_version"], row["quality"],
+                                               int(is_eligible(row)), int(row is preferred), status, len(hours)])
+                    for h in hours:
+                        writer.writerow(key + [h[k] for k in fields])
+        bundle.writestr("lighting_files.csv", manifest.getvalue().encode("utf-8-sig"))
+    return archive.getvalue(), file_count
 
 
 # Compatibility for older scripts. New callers use acquisition_qc directly.

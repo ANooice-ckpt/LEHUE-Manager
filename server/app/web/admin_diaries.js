@@ -22,7 +22,9 @@ function renderActivityDiary(entry) {
   const extra = entry.short_outings.map(s =>
     activityTime(s.hour * 60) + ' 起的一小时内约 ' + s.minutes + ' 分钟'
   ).join('、') || ({none:'没有',unknown:'记不清',unreported:'未填'}[entry.outings_status] || '未填');
-  const noOutdoor = entry.outings_status === 'none' && !entry.hours.some(h => h.walk || h.outdoor);
+  const status = {none:'全天没有',reported:'有时段记录',unknown:'记不清',unreported:'未报告'};
+  const describe = key => status[entry[key]] || '未报告';
+  const noOutdoor = entry.outdoor_status === 'none';
   const rows = entry.hours.map(h => {
     const parts = Object.entries(activityNames).filter(([k]) => h[k] > 0)
       .map(([k,label]) => label + ' ' + h[k] + ' 分钟');
@@ -33,6 +35,7 @@ function renderActivityDiary(entry) {
     <div><strong>${mode} · ${day}</strong> · ${esc(source)}
       <div class="muted">提交于 ${esc(submitted)}（${esc(entry.study_timezone)}） · ${esc(entry.version)}</div>
     </div>
+    <div>户外 · ${describe('outdoor_status')}　乘车 · ${describe('vehicle_status')}</div>
     ${segments ? `<div class="table-wrap"><table><thead><tr><th>原始时段</th><th>活动</th></tr></thead>
        <tbody>${segments}</tbody></table></div>` : '<div class="muted">未填写连续时段</div>'}
     <div>${noOutdoor ? '当天确认没有户外活动' : '额外短时户外 · ' + esc(extra)}</div>

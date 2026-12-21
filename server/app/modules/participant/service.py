@@ -15,8 +15,9 @@ from app.core.identity_db import identity_db
 from app.core.owntracks import build_config
 from app.modules.gps import service as gps_service
 from app.modules.light import service as light_service
-from app.modules.questionnaire import FORM_VERSION, get_form, list_forms, validate_answers
-from app.modules.study.schedule import form_target_date, study_bounds, study_schedule
+from app.modules.questionnaire import FORM_VERSION, LEGACY_VERSION, for_recall, get_form, list_forms, validate_answers
+from app.modules.study.followup import active_holds
+from app.modules.study.schedule import form_target_date, moment_available, study_bounds, study_schedule
 from . import diary
 
 
@@ -274,7 +275,8 @@ def portal_state(token: str) -> dict:
             "readiness": {"gps_test_received": gps_ok, "lighting_test_uploaded": light_ok, "ready": subject["status"] == "ready"},
             "gps": _gps_state(subject["participant_id"]), "lighting": light_state, "lighting_tasks": [light_state], "forms": [],
             "activity_diaries": [],
-            "notice": "当前为测试/教学模式。请实际练习一次短时记录、断开蓝牙、重新连接并保存原始文件、上传，再开启新记录。完成 GPS 回传和可解析 Lighting 测试上传后自动标记 Ready；不要求测试文件达到 7200 条。",
+            "reminder_paused": True, "reminder_paused_dates": [],
+            "notice": "教学模式。按 10 秒间隔短时试录，断开蓝牙，重连后保存并上传带采样时间和完整光谱的原件。GPS 回传和至少两条相邻、间隔 10 秒的有效光谱通过后自动就绪，不要求全天条数。",
             "help": [],
         }
     definitions = list_forms()
@@ -291,24 +293,29 @@ def portal_state(token: str) -> dict:
             (subject["participant_id"],),
         ).fetchall()
         completed = {(r["form_key"], r["date_local"]): r["submitted_at_utc"] for r in responses}
+        holds = sorted(day for pid, day in active_holds(conn) if pid == subject["participant_id"])
         progress = _portal_progress(conn, subject, targets, completed)
         waiting = _waiting_lighting(conn, subject)
         activity_diaries = diary.tasks(conn, subject, local_now)
     forms = []
     history_days = max(1, (min(local_now.date(), study_end) - study_start).days) if study_start and study_end else 1
     for days_back in range(history_days + 1):
-        is_makeup = days_back > 0
         for definition in definitions:
             key = definition["key"]
             exposure_day = targets[key] - timedelta(days=days_back)
+            is_makeup = exposure_day < form_target_date(key, local_now)
             assignment = form_assignment(subject, key, exposure_day, local_now.date())
             if not 1 <= assignment["study_day"] <= assignment["total_days"]:
                 continue
             submitted_at = completed.get((key, assignment["date_local"]))
             if is_makeup and submitted_at:
                 continue
+            available = moment_available(
+                key, exposure_day, local_now, woke=("morning", assignment["date_local"]) in completed
+            )
             forms.append({
-                **definition,
+                **(definition if available else for_recall(definition)),
+                "moment_available": available,
                 "title": f"补填 {exposure_day.isoformat()} · {definition['title']}" if is_makeup else definition["title"],
                 "version": FORM_VERSION,
                 "task_id": f"{key}:{assignment['date_local']}",
@@ -356,9 +363,21 @@ def portal_state(token: str) -> dict:
         "date_local": exposure_date.isoformat(), "direct_upload": settings.light_storage_backend == "oss",
         "time_scope": form_time_scope("evening", exposure_date),
     }
-    evening_done = bool(completed.get(("evening", local_now.date().isoformat())))
+    evening_at = completed.get(("evening", targets["evening"].isoformat()))
     morning_done = bool(completed.get(("morning", targets["morning"].isoformat())))
     first_day = needs_recording and local_now.date() == study_start
+    # Before the study cut-off the same calendar day can be before sleep or after waking.
+    choose_phase = bool(subject["status"] == "running" and not morning_done and study_start
+                        and study_start <= targets["morning"] == targets["evening"]
+                        and targets["morning"] == local_now.date() - timedelta(days=1)
+                        and local_now.hour < settings.questionnaire_evening_cutoff_hour)
+    evening_done = bool(evening_at and targets["evening"] == local_now.date())
+    if choose_phase and evening_at:
+        try:
+            evening_done = datetime.fromisoformat(evening_at.replace("Z", "+00:00")).astimezone(
+                local_now.tzinfo).date() == local_now.date()
+        except ValueError:
+            pass
     if subject["awaiting_final_morning"] and subject["final_end"]:
         final_day = date.fromisoformat(subject["final_end"])
         s2_done = completed.get(("s2", subject["final_end"]))
@@ -389,6 +408,8 @@ def portal_state(token: str) -> dict:
         },
         "read_only": subject["status"] != "running",
         "mode": "closing" if closing_mode else "study",
+        "reminder_paused": "" in holds or subject["status"] != "running",
+        "reminder_paused_dates": [day for day in holds if day],
         "owntracks": {"available": _owntracks_available(subject), "recommended_platform": _recommended_phone_os(subject["participant_id"])},
         "progress": progress,
         "gps": _gps_state(subject["participant_id"]),
@@ -404,6 +425,9 @@ def portal_state(token: str) -> dict:
             } for row in responses
         },
         "field_reminders": {
+            "choose_phase": choose_phase,
+            "needs_recording": needs_recording,
+            "morning_open": moment_available("morning", targets["morning"], local_now),
             "morning_restart": {
                 "show": needs_recording and not evening_done,
                 "completed": morning_done,
@@ -411,8 +435,8 @@ def portal_state(token: str) -> dict:
                 "text": "首日直接开始今日记录并断开蓝牙" if first_day else "先保存前一天原始数据，再开始今日记录并断开蓝牙",
             },
             "evening_charge": {
-                "show": needs_recording and evening_done,
-                "text": "睡前问卷已完成；按教学要求放置并充电，原始数据留到次晨保存、上传。",
+                "show": subject["status"] == "running" and evening_done,
+                "text": "睡前问卷已完成。请摘下光照吊坠，按教学要求放置并充电。明早再保存原件并上传。",
             },
             "wearing": "白天请按要求佩戴 Lighting；临时摘下后记得重新戴回。" if needs_recording else "",
             "raw_file": "上传后请保留 Lighting 原始文件，确认研究结束前不要删除。",
@@ -524,6 +548,7 @@ def submit_activity_diary(token: str, data: dict) -> dict:
 def submit_questionnaire(
     token: str, form_key: str, answers: dict, date_local: str = "", *,
     form_version: str = "", client_submitted_at_utc: str = "",
+    alertness_at_utc: str = "", recall_only: bool = False,
 ) -> dict:
     subject = _resolve_subject(token)
     if not subject:
@@ -531,11 +556,18 @@ def submit_questionnaire(
     closing_mode = subject["status"] == "running" and bool(subject["awaiting_final_morning"])
     if subject["status"] != "running":
         raise ValueError("当前不能提交问卷")
-    form = get_form(form_key)
+    version = form_version or FORM_VERSION
+    if version not in {FORM_VERSION, LEGACY_VERSION}:
+        raise ValueError("问卷版本已更新，请刷新任务并核对答案")
+    form = get_form(form_key, version)
     if not form:
         raise LookupError("questionnaire not found")
-    if form_version and form_version != FORM_VERSION:
-        raise ValueError("问卷版本已更新，请刷新任务并核对答案")
+    if not isinstance(answers, dict):
+        raise ValueError("问卷答案格式无效")
+    if not isinstance(recall_only, bool):
+        raise ValueError("请核对问卷作答方式")
+    if (recall_only or alertness_at_utc) and (form_key == "s2" or version != FORM_VERSION):
+        raise ValueError("该问卷不包含即时作答时间")
     if client_submitted_at_utc and not date_local:
         raise ValueError("待同步问卷必须指定原实验日")
     client_submitted = _client_submission_time(client_submitted_at_utc)
@@ -561,7 +593,41 @@ def submit_questionnaire(
         assignment = form_assignment(subject, form_key, exposure_day, local_now.date())
         if not 1 <= assignment["study_day"] <= assignment["total_days"]:
             raise ValueError("所选实验日不在本次实验范围内")
+    observed = _client_submission_time(alertness_at_utc)
+    moment_status = ""
+    if form_key != "s2" and version == FORM_VERSION:
+        # Distinguish device observation, user submission and server receipt.
+        # Do not overwrite an earlier measured answer when a queued form arrives late.
+        woke_at = None
+        if form_key == "evening" and exposure_day < local_now.date():
+            with db() as conn:
+                woke_at = conn.execute(
+                    """SELECT submitted_at_utc FROM questionnaire_responses
+                       WHERE participant_id=? AND form_key='morning' AND date_local=?""",
+                    (subject["participant_id"], assignment["date_local"]),
+                ).fetchone()
+        available = moment_available(form_key, exposure_day, local_now, woke=bool(woke_at))
+        if not available or recall_only:
+            form = for_recall(form)
+        if recall_only and any(answers.get(key) for key in ("alertness", "next_wake_constraint")):
+            raise ValueError("补填请跳过已错过的即时项目")
     normalized = validate_answers(form, answers or {})
+    if form_key != "s2" and version == FORM_VERSION:
+        if not normalized["alertness"]:
+            if observed:
+                raise ValueError("未记录即时状态时不能提交作答时刻")
+            moment_status = "missed"
+        elif not observed:
+            moment_status = "untimed" if available else "late"
+        else:
+            instant = datetime.fromisoformat(observed).astimezone(local_now.tzinfo)
+            if instant > local_now + timedelta(minutes=1) or (
+                client_submitted and instant > datetime.fromisoformat(client_submitted)
+            ):
+                moment_status = "clock_conflict"
+            else:
+                woke = bool(woke_at and observed.rstrip("Z") >= woke_at["submitted_at_utc"].rstrip("Z"))
+                moment_status = "in_window" if moment_available(form_key, exposure_day, instant, woke=woke) else "late"
     submitted = local_now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     try:
         with db() as conn:
@@ -578,18 +644,20 @@ def submit_questionnaire(
             conn.execute(
                 """INSERT INTO questionnaire_responses(
                     participant_id,date_local,calendar_date_local,study_day,form_key,form_version,
-                    answers_json,submitted_at_utc,client_submitted_at_utc
-                ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    answers_json,submitted_at_utc,client_submitted_at_utc,alertness_at_utc,moment_status
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     subject["participant_id"],
                     assignment["date_local"],
                     assignment["calendar_date_local"],
                     assignment["study_day"],
                     form_key,
-                    FORM_VERSION,
+                    version,
                     json.dumps(normalized, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
                     submitted,
                     client_submitted,
+                    observed,
+                    moment_status,
                 ),
             )
     except sqlite3.IntegrityError as exc:
@@ -599,7 +667,7 @@ def submit_questionnaire(
                    FROM questionnaire_responses WHERE participant_id=? AND date_local=? AND form_key=?""",
                 (subject["participant_id"], assignment["date_local"], form_key),
             ).fetchone()
-        if existing and existing["form_version"] == FORM_VERSION and json.loads(existing["answers_json"]) == normalized:
+        if existing and existing["form_version"] == version and json.loads(existing["answers_json"]) == normalized:
             assignment = form_assignment(subject, form_key, exposure_day, date.fromisoformat(existing["calendar_date_local"]))
             return {"ok": True, "duplicate": True, "form_key": form_key, **assignment,
                     "study_day": existing["study_day"], "client_submitted_at_utc": existing["client_submitted_at_utc"],

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
 import pytest
+from test_lighting_s0 import _teaching_csv
 
 from test_p0_lighting_identity import (
     DAY, NEXT_DAY, _oss, _prepare, _put_complete, _rows, full_day, runtime,
@@ -86,7 +87,7 @@ def test_past_teaching_qc_is_not_a_success_for_new_preparation(monkeypatch, runt
     with dbmod.db() as conn:
         assert preparation_results(conn, "001", new)[1] is None
     assert _rows(dbmod) == before
-    full_day.write_bytes(b"Photopic Lux,Melanopic,Is Saturate\n99,80,No\n")
+    full_day.write_bytes(_teaching_csv(DAY))
     current = prepare()
     if direct:
         _put_complete(light, dbmod, storage, full_day, current)

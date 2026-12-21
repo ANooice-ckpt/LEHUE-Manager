@@ -20,7 +20,7 @@ MORNING = {
 EVENING = {
     "alertness": "alert", "day_energy": 1, "day_mood": 1,
     "day_activation": 0, "nap_duration": "none",
-    "device_status": {"gps": "normal", "lighting": "normal"},
+    "wear_events": ["none"], "next_wake_constraint": "no",
 }
 
 

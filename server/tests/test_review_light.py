@@ -40,7 +40,7 @@ def test_summary_and_repeated_timestamps_do_not_complete_a_day(runtime):
     assert result["quality"] == "insufficient" and not light.is_eligible(result)
 
 
-def test_formal_spectrum_check_preserves_summary_and_allows_teaching(monkeypatch, runtime, full_day):
+def test_formal_spectrum_check_preserves_summary_and_warns_in_teaching(monkeypatch, runtime, full_day):
     config, dbmod, light = runtime
     # Only the policy flag changes. Storage and both databases stay in tmp_path.
     monkeypatch.setattr(light, "settings", SimpleNamespace(**{**vars(config.settings), "runtime_env": "prod"}))
@@ -49,7 +49,7 @@ def test_formal_spectrum_check_preserves_summary_and_allows_teaching(monkeypatch
     assert light.portal_light_state("001", DAY)["status"] == "needs_review"
     assert light.get_light_storage()._path(_rows(dbmod)[0]["object_key"]).read_bytes() == full_day.read_bytes()
     practice = light.store_upload_path("002", DAY, full_day.name, full_day, "pi", is_test=True)
-    assert not practice["parse_error"] and not light.is_eligible(practice)
+    assert "完整光谱" in practice["parse_error"] and not light.is_eligible(practice)
     data = full_day.read_text().splitlines()
     header = data[0] + "".join(f",{w} nm" for w in range(380, 781, 10))
     body = "\n".join(line + ",0.001" * 41 for line in data[1:])

@@ -92,8 +92,8 @@ def test_participant_portal_questionnaire_flow(monkeypatch):
             assert data["status"] == "running"
             assert data["gps"]["status"] == "never"
             assert [x["key"] for x in data["forms"]] == ["morning", "evening", "evening"]
-            assert [len(x["questions"]) for x in data["forms"]] == [10, 6, 6]
-            assert all(x["version"] == "formal_v1" for x in data["forms"])
+            assert [len(x["questions"]) for x in data["forms"]] == [10, 8, 8]
+            assert all(x["version"] == "formal_v2" for x in data["forms"])
             assert all(not x["completed"] for x in data["forms"])
             morning_state = next(x for x in data["forms"] if x["key"] == "morning" and not x["is_makeup"])
             assert morning_state["calendar_date_local"] == today
@@ -148,7 +148,7 @@ def test_participant_portal_questionnaire_flow(monkeypatch):
                 json={"date_local": yesterday, "answers": {
                     "alertness": "alert", "day_energy": 1, "day_mood": 1,
                     "day_activation": 0, "nap_duration": "none",
-                    "device_status": {"gps": "normal", "lighting": "normal"},
+                    "wear_events": ["none"],
                 }},
             )
             assert evening_makeup.status_code == 200

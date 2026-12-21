@@ -59,7 +59,7 @@
   <section id="tab-candidates" class="tabpage hidden">
     <div class="card"><h2>S0 问卷星累计表导入</h2><div class="muted" style="margin-bottom:10px">导入当前招募问卷 CSV/XLSX；同一问卷累计表使用同一来源 ID；新问卷使用新 ID。序号只在来源内匹配，联系方式冲突时整份导入取消。</div><div class="row"><label>问卷来源 ID <input id="s0SourceId" list="s0Sources" value="default" placeholder="问卷星问卷编号"></label><datalist id="s0Sources"></datalist><input id="s0File" type="file" accept=".csv,.xlsx"><button class="btn primary" id="importS0Btn">导入 S0 累计表</button><span id="s0Result" class="muted"></span></div></div>
     <div class="card"><div class="section-head"><div><h2>新增候选</h2><div class="muted">先录入核心信息，其他内容可在候选池中继续编辑。</div></div></div><div class="candidate-create"><input id="cName" placeholder="姓名/称呼"><input id="cPhone" placeholder="手机号"><input id="cWechat" placeholder="微信"><select id="cSource"><option value="">来源</option><option>线上招募</option><option>转介绍</option><option>现场招募</option><option>其他</option></select><select id="cSex"><option value="">性别</option><option>女</option><option>男</option><option>其他/不透露</option></select><select id="cAge"><option value="">年龄段</option><option>18-24</option><option>25-34</option><option>35-44</option><option>45+</option></select><select id="cIdentity"><option value="">身份类型</option><option>学生</option><option>全职工作</option><option>自由职业</option><option>其他</option></select><select id="cOs"><option value="">手机系统</option><option>Android</option><option>iOS</option></select><input id="cNotes" placeholder="备注（可空）"><button class="btn primary" id="addCandidateBtn">加入</button></div></div>
-    <div class="card"><div class="section-head"><div><h2>候选池</h2><div id="candidateCount" class="muted"></div></div><input id="candidateSearch" type="search" placeholder="搜索姓名、联系、地区或任一答案"></div><div class="candidate-filter-groups"><div><strong>结构控制</strong><select id="candidateStatus"><option value="all">全部状态</option><option value="available">待入组</option><option value="linked">已入组</option><option value="history">历史记录</option></select><select data-candidate-filter="beijing_based" data-label="全部北京状态"></select><select data-candidate-filter="sex" data-label="全部性别"></select><select data-candidate-filter="age_group" data-label="全部年龄"></select><select data-candidate-filter="identity_type" data-label="全部身份"></select></div><div><strong>受光机制</strong><select data-candidate-filter="exposure_mechanism" data-label="全部联合类别"></select><select data-candidate-filter="fixed_position_ratio" data-label="全部固定位置比例"></select><select data-candidate-filter="indoor_daylight" data-label="全部日光机会"></select><select data-candidate-filter="outdoor_time" data-label="全部户外时间"></select><select data-candidate-filter="screen_time_ratio" data-label="全部屏幕比例"></select></div><div><strong>运营条件</strong><select data-candidate-filter="willingness" data-label="全部参与意愿"></select><select data-candidate-filter="phone_os" data-label="全部手机"></select><select data-candidate-filter="pickup_method" data-label="全部领取方式"></select></div></div><div class="table-wrap"><table class="candidate-table"><thead><tr><th>候选</th><th>结构控制</th><th>日程身份</th><th>受光机制</th><th>地区与通勤</th><th>运营条件</th><th>关联ID</th><th>操作</th></tr></thead><tbody id="candidateRows"></tbody></table></div></div>
+    <div class="card"><div class="section-head"><div><h2>候选池</h2><div id="candidateCount" class="muted"></div></div><input id="candidateSearch" type="search" placeholder="搜索姓名、联系、地区或任一答案"></div><div class="candidate-filter-groups"><div><strong>结构控制</strong><select id="candidateStatus"><option value="all">全部状态</option><option value="available">待入组</option><option value="reference">仅参考调查</option><option value="linked">已入组</option><option value="history">历史记录</option></select><select data-candidate-filter="beijing_based" data-label="全部北京状态"></select><select data-candidate-filter="sex" data-label="全部性别"></select><select data-candidate-filter="age_group" data-label="全部年龄"></select><select data-candidate-filter="identity_type" data-label="全部身份"></select></div><div><strong>受光机制</strong><select data-candidate-filter="exposure_mechanism" data-label="全部联合类别"></select><select data-candidate-filter="fixed_position_ratio" data-label="全部固定位置比例"></select><select data-candidate-filter="indoor_daylight" data-label="全部日光机会"></select><select data-candidate-filter="outdoor_time" data-label="全部户外时间"></select><select data-candidate-filter="screen_time_ratio" data-label="全部屏幕比例"></select></div><div><strong>运营条件</strong><select data-candidate-filter="willingness" data-label="全部参与意愿"></select><select data-candidate-filter="phone_os" data-label="全部手机"></select><select data-candidate-filter="pickup_method" data-label="全部领取方式"></select></div></div><div class="table-wrap"><table class="candidate-table"><thead><tr><th>候选</th><th>结构控制</th><th>日程身份</th><th>受光机制</th><th>地区与通勤</th><th>运营条件</th><th>关联ID</th><th>操作</th></tr></thead><tbody id="candidateRows"></tbody></table></div></div>
   </section>
 
   <section id="tab-qc" class="tabpage hidden">
@@ -91,12 +91,29 @@
     </div>
     <div class="card">
       <div class="section-head">
+        <div><h2>每日问卷与结题问卷</h2>
+          <div class="muted">仅 PI 下载。含正式问卷版本、原始回答、即时题作答、手机提交与服务器接收时刻。含研究编号和自由文本，请按敏感资料保管。</div>
+        </div>
+        <a class="btn" href="/api/v1/web/questionnaires/export" download>下载问卷 JSONL</a>
+      </div>
+    </div>
+    <div class="card">
+      <div class="section-head">
         <div><h2>活动日记研究导出</h2>
           <div class="muted">包含运行中和已完成被试在实验期内提交的原始时段（JSONL）和逐小时分钟数（CSV）。不含姓名、联系方式和退出记录。</div>
         </div>
         <a class="btn" href="/api/v1/web/activity-diaries/export" download>下载日记 ZIP</a>
       </div>
       <div class="muted">请按文本读入 participant_id 以保留前导零。date_local 为暴露日，clock_date 为实际日历日。户外分钟数为 walk + outdoor，short_outdoor 已计入 outdoor。unreported 表示未填时长，no_outdoor_day 为 1 表示当天确认无户外活动。</div>
+    </div>
+    <div class="card">
+      <div class="section-head">
+        <div><h2>光谱逐小时质控</h2>
+          <div class="muted">按原件列出各小时的记录覆盖、饱和和最长光谱缺口。历史文件未重算时仅列入清单。</div>
+        </div>
+        <a class="btn" href="/api/v1/web/lighting/hourly-export" download>下载光谱质控 ZIP</a>
+      </div>
+      <div class="muted">每格 10 秒，每小时 360 格。仅反映设备记录，实际佩戴时段需另核对。同一天多次上传的原件请分开分析。</div>
     </div>
     <div class="card"><h2>当前账号</h2><div class="table-wrap"><table><thead><tr><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="userRows"></tbody></table></div></div>
   </section>

@@ -6,7 +6,8 @@ from datetime import date, timedelta, timezone
 
 from app.modules.study.schedule import form_target_date, study_bounds
 
-VERSION = "activity_v1"
+VERSION = "activity_v2"
+LEGACY_VERSION = "activity_v1"
 ACTIVITIES = ("home", "work", "indoor", "vehicle", "walk", "outdoor", "unknown")
 END_MINUTE = 36 * 60  # The same waking day can continue past midnight.
 
@@ -28,8 +29,32 @@ def _date(value):
     raise ValueError("请核对活动日记的实验日")
 
 
+def _reported(segments, outings):
+    return {
+        "outdoor_status": bool(outings) or any(s["activity"] in ("walk", "outdoor") for s in segments),
+        "vehicle_status": any(s["activity"] == "vehicle" for s in segments),
+    }
+
+
+def _status_fields(data, segments, extras):
+    result = {}
+    for name, present in _reported(segments, extras).items():
+        status = data.get(name, "reported" if present else "unreported")
+        if status not in ("reported", "none", "unknown", "unreported") or (status == "reported") != present:
+            raise ValueError("请核对户外或乘车时段与全天选择是否一致")
+        result[name] = status
+    # A cached v1 page may refresh its task version before reloading the page itself.
+    if ("outdoor_status" not in data and "vehicle_status" not in data
+            and result["outdoor_status"] == "unreported" and data["outings_status"] in ("none", "unknown")):
+        result["outdoor_status"] = data["outings_status"]
+    if ((result["outdoor_status"] == "none" and data["outings_status"] == "unknown") or
+            (result["outdoor_status"] == "unknown" and data["outings_status"] == "none")):
+        raise ValueError("请核对户外活动与短时外出情况")
+    return result
+
+
 def _normalize(data):
-    if data.get("version") != VERSION:
+    if data.get("version") not in (VERSION, LEGACY_VERSION):
         raise ValueError("日记版本已更新，请刷新后重新核对")
     if data.get("confirmed") is not True or type(data.get("is_workday")) is not bool:
         raise ValueError("请核对日程及工作日类型后再提交")
@@ -58,12 +83,15 @@ def _normalize(data):
     status = data.get("outings_status")
     if status not in ("none", "unknown", "added", "unreported") or (status == "added") != bool(extras):
         raise ValueError("请核对额外的短时外出记录")
-    if not normalized and not extras and status != "none":
+    statuses = _status_fields(data, normalized, extras) if data["version"] == VERSION else {}
+    answered = any(s in ("none", "unknown") for s in statuses.values()) if statuses else status == "none"
+    if not normalized and not extras and not answered:
         raise ValueError("可只记户外或乘车时段，记不清也可跳过日记")
     template = data.get("template_date", "")
     if template != "":
         _date(template)
     return {
+        "version": data["version"], **statuses,
         "is_workday": int(data["is_workday"]), "template_date": template, "outings_status": status,
         "segments_json": json.dumps(normalized, separators=(",", ":")),
         "short_outings_json": json.dumps([dict(hour=h, minutes=m) for h, m in sorted(extras.items())],
@@ -109,17 +137,33 @@ def _ranges(row):
 def serialize(row):
     item = {k: row[k] for k in row.keys() if k not in ("id", "segments_json", "short_outings_json")}
     item.update(_ranges(row))
+    if item["version"] == LEGACY_VERSION:
+        # v1 had no explicit negative vehicle response. A blank timeline remains unknown.
+        for field, present in _reported(item["segments"], item["short_outings"]).items():
+            item[field] = "reported" if present else "unreported"
+        if item["outdoor_status"] != "reported" and item["outings_status"] in ("none", "unknown"):
+            item["outdoor_status"] = item["outings_status"]
     item["hours"] = hourly(_date(item["date_local"]), item["segments"], item["short_outings"])
     return item
 
 
 def _template(conn, pid, start, day):
     row = conn.execute(
-        """SELECT date_local,segments_json,short_outings_json,outings_status FROM activity_diaries
-           WHERE participant_id=? AND date_local>=? AND date_local<? AND is_workday=1 AND version=?
-           ORDER BY date_local DESC LIMIT 1""", (pid, start.isoformat(), day, VERSION),
+        """SELECT date_local,segments_json FROM activity_diaries
+           WHERE participant_id=? AND date_local>=? AND date_local<? AND is_workday=1 AND version IN (?,?)
+           ORDER BY date_local DESC LIMIT 1""", (pid, start.isoformat(), day, VERSION, LEGACY_VERSION),
     ).fetchone()
-    return dict(date_local=row["date_local"], **_ranges(row)) if row else None
+    if not row:
+        return None
+    # Send only reusable time ranges, never yesterday's declarations or short outings.
+    ranges = json.loads(row["segments_json"])
+    indoor = [r for r in ranges if r["activity"] in ("home", "work", "indoor")]
+    rides = [r for r in ranges if r["activity"] == "vehicle"]
+    if not indoor and not rides:
+        return None
+    # Empty v1 keys keep an already open legacy page usable without copying past exceptions.
+    return dict(date_local=row["date_local"], segments=indoor, vehicle_suggestions=rides,
+                short_outings=[], outings_status="unreported")
 
 
 def tasks(conn, subject, now):
@@ -164,14 +208,18 @@ def save(conn, subject, data, now, zone, started, sent):
         raise ValueError("上一个工作日已变更，请刷新核对")
     hourly(target, json.loads(fields["segments_json"]), json.loads(fields["short_outings_json"]))
     submitted = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    fields.update(participant_id=pid, date_local=day, study_day=task["study_day"], version=VERSION,
+    fields.setdefault("outdoor_status", None)
+    fields.setdefault("vehicle_status", None)
+    fields.update(participant_id=pid, date_local=day, study_day=task["study_day"],
                   mode=task["mode"], calendar_date_local=now.date().isoformat(), study_timezone=zone,
                   client_started_at_utc=started, client_submitted_at_utc=sent, submitted_at_utc=submitted)
     conn.execute("""INSERT INTO activity_diaries(
         participant_id,date_local,study_day,version,mode,is_workday,template_date,segments_json,
-        short_outings_json,outings_status,client_started_at_utc,client_submitted_at_utc,submitted_at_utc,
+        short_outings_json,outings_status,outdoor_status,vehicle_status,
+        client_started_at_utc,client_submitted_at_utc,submitted_at_utc,
         calendar_date_local,study_timezone) VALUES(
         :participant_id,:date_local,:study_day,:version,:mode,:is_workday,:template_date,:segments_json,
-        :short_outings_json,:outings_status,:client_started_at_utc,:client_submitted_at_utc,:submitted_at_utc,
+        :short_outings_json,:outings_status,:outdoor_status,:vehicle_status,
+        :client_started_at_utc,:client_submitted_at_utc,:submitted_at_utc,
         :calendar_date_local,:study_timezone)""", fields)
     return dict(ok=True, duplicate=False, date_local=day, submitted_at_utc=submitted)

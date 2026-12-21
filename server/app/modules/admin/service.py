@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 import base64
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -38,6 +38,30 @@ def now_iso() -> str:
 
 def local_today() -> str:
     return datetime.now(ZoneInfo(settings.study_timezone)).date().isoformat()
+
+
+def questionnaire_export() -> tuple[bytes, int]:
+    """PI-only UTF-8 JSONL, versioned answers and all observation clocks. No identity join."""
+    lines = []
+    with db() as conn:
+        for raw in conn.execute(
+            """SELECT q.participant_id,q.date_local,q.study_day,q.form_key,q.form_version,
+                      q.calendar_date_local,q.alertness_at_utc,q.moment_status,q.client_submitted_at_utc,
+                      q.submitted_at_utc,q.answers_json
+               FROM questionnaire_responses q JOIN study_subjects s ON s.participant_id=q.participant_id
+               WHERE s.status IN ('running','completed') AND q.form_key IN ('morning','evening','s2')
+                 AND q.form_version IN ('formal_v1','formal_v2')
+                 AND q.date_local BETWEEN COALESCE(NULLIF(s.start_date,''),s.expected_start)
+                                  AND COALESCE(NULLIF(s.final_end,''),NULLIF(s.end_date,''),s.expected_end)
+               ORDER BY q.participant_id,q.date_local,q.form_key"""
+        ):
+            row = dict(raw)
+            row["answers"] = json.loads(row.pop("answers_json"))
+            row["study_timezone"] = settings.study_timezone
+            if row["form_key"] in ("morning", "evening"):
+                row["wake_date_local"] = (date.fromisoformat(row["date_local"]) + timedelta(days=1)).isoformat()
+            lines.append((json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+    return b"".join(lines), len(lines)
 
 
 def _apply_schedule(conn, subjects):
@@ -268,10 +292,14 @@ def onboarding_card(participant_id: str, operator: str, origin: str) -> dict:
         "owntracks_uri": "owntracks:///config?inline=" + base64.b64encode(config_json.encode()).decode(),
         "contact_text": (
             f"LEHUE 入组信息\n被试：{participant_id}\n实验日期：{start or '待定'} 至 {end or '待定'}\n设备：{device_text}\n"
-            f"被试入口：{portal_url}\n\nOwnTracks（HTTP / Move 模式）\n地址：{endpoint}\n用户名：{participant_id}\n"
-            f"密码：{credentials['gps_password']}\n目标间隔：10 秒。请允许始终定位和后台运行，完成配置后发送一次定位。"
-            "\n\n正式采集首日直接启动 Lighting。此后每天起床先保存前一天的原件，再启动当天记录、断开蓝牙并佩戴。"
-            "请上传昨天的原件并填晨间问卷，上传失败可稍后重试。睡前填问卷并按教学要求放置、充电。"
+            f"被试入口：{portal_url}\n\nAndroid 使用 LEHUE 时，请在「连接研究」粘贴入口，核对编号。"
+            "请按提示开启定位、允许后台运行，并检查问卷通知权限。\n"
+            f"仅在主试安排使用备用 OwnTracks 时，按 HTTP / Move 模式设置。\n地址：{endpoint}\n用户名：{participant_id}\n"
+            f"密码：{credentials['gps_password']}\n目标间隔 10 秒。请勿同时运行两种定位工具。\n"
+            "教学请完成一次定位回传，并按 10 秒间隔试录光照，保存和上传含时间与光谱的设备原件。\n\n"
+            "正式首日直接开录、断开蓝牙并佩戴。此后醒来先点一下此刻困倦程度，"
+            "再用厂商应用保存昨天原件、启动今天记录、断开蓝牙并佩戴。"
+            "随后完成晨间问卷并上传昨天原件，上传失败可稍后重试。睡前填问卷并按教学要求放置、充电。活动日记可跳过。"
             "最后一个采集日的次晨只保存和上传最后一份原件、完成问卷，无需再开新记录。"
         ),
     }

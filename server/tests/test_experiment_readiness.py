@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from test_web_admin import _reload_stack
+from test_lighting_s0 import _teaching_csv
 
 
 def test_ready_start_and_device_return_flow(monkeypatch):
@@ -86,9 +87,15 @@ def test_ready_start_and_device_return_flow(monkeypatch):
             )
             assert unreadable.status_code == 200
             assert next(x for x in client.get("/api/v1/web/subjects").json() if x["participant_id"] == "001")["status"] == "scheduled"
-            lighting = client.post(
+            summary = client.post(
                 f"/api/v1/portal/{token}/lighting?date_local={today}&filename=test.csv",
                 content=b"Photopic Lux,Melanopic,Is Saturate\n100,80,No\n",
+            )
+            assert summary.status_code == 200 and summary.json()["parse_error"]
+            assert not client.get(f"/api/v1/portal/{token}").json()["readiness"]["ready"]
+            lighting = client.post(
+                f"/api/v1/portal/{token}/lighting?date_local={today}&filename=test.csv",
+                content=_teaching_csv(today),
             )
             assert lighting.status_code == 200
 

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import math
 import re
+from copy import deepcopy
 from typing import Any
 
-FORM_VERSION = "formal_v1"
+LEGACY_VERSION = "formal_v1"
+FORM_VERSION = "formal_v2"
 
 ALERTNESS_OPTIONS = [
     {"value": "extremely_alert", "label": "极度警醒"},
@@ -33,7 +35,7 @@ DEVICE_STATUS_OPTIONS = [
     {"value": "uncertain", "label": "不确定"},
 ]
 
-FORMS = {
+LEGACY_FORMS = {
     "morning": {
         "key": "morning",
         "title": "每日记录1-晨起后填写",
@@ -124,13 +126,105 @@ FORMS = {
 }
 
 
+def _formal_v2():
+    """Keep the v1 vocabulary intact for old submissions and explicitly versioned retries."""
+    forms = deepcopy(LEGACY_FORMS)
+    morning, evening, end = (forms[key] for key in ("morning", "evening", "s2"))
+    morning.update(title="晨间问卷", description="刚醒时先记此刻状态，开录后继续填昨夜的睡眠。")
+    questions = morning["questions"]
+    questions.insert(0, questions.pop(2))
+    questions[-1].update(
+        label="从下午到入睡前及夜间，有没有以下情况？",
+        options=[
+            {"value": "none", "label": "都没有"},
+            {"value": "caffeine", "label": "下午或晚间摄入咖啡因"},
+            {"value": "medication", "label": "服用可能影响睡眠的药物或褪黑素"},
+            {"value": "environment", "label": "噪音、温度等环境干扰"},
+            {"value": "work_or_life", "label": "工作或生活事务"},
+            {"value": "illness", "label": "生病"},
+            {"value": "other", "label": "其他情况"},
+        ],
+    )
+    evening.update(title="睡前问卷", description="准备入睡时填写。先记此刻状态，再回顾今天。")
+    for form in (morning, evening):
+        form["questions"][0].update(label="此刻，你有多困？", moment=True)
+    for q, label in zip(evening["questions"][1:4], ("精力", "心情", "激活程度")):
+        q["label"] = label
+    evening["questions"][1]["heading"] = "从起床到睡前，整体感受如何？"
+    evening["questions"][-1:] = [
+        {
+            "key": "wear_events", "type": "multichoice", "required": True,
+            "label": "清醒时，有没有发生这些情况？",
+            "hint": "不含睡前按要求摘下吊坠充电。",
+            "options": [
+                {"value": "none", "label": "都没有"},
+                {"value": "light_off", "label": "摘下光照吊坠或感光口被遮挡"},
+                {"value": "phone_away", "label": "外出没带手机"},
+                {"value": "ax3_off", "label": "取下腕表"},
+                {"value": "other", "label": "其他设备异常"},
+                {"value": "uncertain", "label": "不确定"},
+            ],
+            "min_selections": 1, "exclusive": ["none", "uncertain"],
+        },
+        {
+            "key": "wear_periods", "type": "multichoice", "required": False,
+            "label": "这些情况大约发生在哪些时段？（选填）",
+            "options": [
+                {"value": "morning", "label": "上午"},
+                {"value": "afternoon", "label": "下午"},
+                {"value": "evening", "label": "晚上至睡前"},
+                {"value": "unknown", "label": "记不清"},
+            ],
+            "exclusive": ["unknown"],
+        },
+        {
+            "key": "next_wake_constraint", "type": "choice", "required": True, "moment": True,
+            "label": "按现在的安排，明早必须在某个时间前起床吗？",
+            "hint": "跨过午夜时，指这次睡醒的早晨。",
+            "options": [
+                {"value": "yes", "label": "是"},
+                {"value": "no", "label": "不用，可以自然醒"},
+                {"value": "uncertain", "label": "还不确定"},
+            ],
+        },
+    ]
+    end["questions"][1].update(label="特殊事件及大致日期", none_shortcut=True)
+    end["questions"][2].update(label="工作、学习地点、居住地点或作息变化", none_shortcut=True)
+    end["questions"][3]["options"] = [
+        {"value": "none", "label": "没有明显负担"},
+        {"value": "lighting", "label": "佩戴光照设备"},
+        {"value": "ax3", "label": "佩戴腕表"},
+        {"value": "gps", "label": "定位记录"},
+        {"value": "questionnaire", "label": "每日问卷"},
+        {"value": "diary", "label": "活动日记"},
+        {"value": "recorder", "label": "保存原件和重新开录"},
+        {"value": "upload", "label": "上传光谱文件"},
+        {"value": "logistics", "label": "设备取还"},
+    ]
+    for form in forms.values():
+        for q in form["questions"]:
+            q.pop("source_number", None)
+    return forms
+
+
+FORMS = _formal_v2()
+
+
 def list_forms() -> list[dict[str, Any]]:
     """Return formal forms in participant-task order."""
     return [FORMS["morning"], FORMS["evening"]]
 
 
-def get_form(form_key: str) -> dict[str, Any] | None:
-    return FORMS.get(form_key)
+def get_form(form_key: str, version: str = FORM_VERSION) -> dict[str, Any] | None:
+    return {LEGACY_VERSION: LEGACY_FORMS, FORM_VERSION: FORMS}.get(version, {}).get(form_key)
+
+
+def for_recall(form):
+    """Hide unrepeatable observations in late tasks without deleting genuine offline answers."""
+    return {**form, "questions": [
+        dict(q, required=False, recall_hidden=True) if q.get("moment") else q
+        for q in form["questions"]
+    ]}
 
 
 def _missing(value: Any) -> bool:
@@ -152,7 +246,7 @@ def validate_answers(form: dict[str, Any], answers: dict[str, Any]) -> dict[str,
         if question.get("required") and _missing(value):
             raise ValueError(f"请完成：{question['label']}")
         if _missing(value):
-            normalized[key] = ""
+            normalized[key] = [] if question["type"] == "multichoice" else ""
             continue
 
         question_type = question["type"]
@@ -189,7 +283,7 @@ def validate_answers(form: dict[str, Any], answers: dict[str, Any]) -> dict[str,
                 raise ValueError(f"请至少选择一项：{question['label']}")
             exclusive = set(question.get("exclusive", []))
             if exclusive.intersection(selected) and len(selected) > 1:
-                raise ValueError(f"“没有”不能与其他选项同时选择：{question['label']}")
+                raise ValueError(f"排他选项不能与其他选项同时选择：{question['label']}")
             normalized[key] = selected
         elif question_type == "matrix":
             if not isinstance(value, dict):
@@ -208,4 +302,9 @@ def validate_answers(form: dict[str, Any], answers: dict[str, Any]) -> dict[str,
             if len(text) > 2000:
                 raise ValueError(f"文本过长：{question['label']}")
             normalized[key] = text
+    if "wear_events" in normalized:
+        if "device_status" in answers:
+            raise ValueError("设备题已改为佩戴情况，请核对问卷版本")
+        if normalized["wear_periods"] and {"none", "uncertain"}.intersection(normalized["wear_events"]):
+            raise ValueError("仅在发生佩戴或设备异常时填写时段")
     return normalized

@@ -62,7 +62,8 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
         study_timezone:'Asia/Shanghai',segments:[{start:1400,end:1455,activity:'vehicle'}],
         short_outings:[{hour:12,minutes:15}],outings_status:'added',
         hours:[{hour:12,work:45,outdoor:15,short_outdoor:15},{hour:24,vehicle:15,unreported:45}]};
-     return json([{...sample,date_local:'2026-09-14',study_day:14,template_date:'2026-09-11',mode:'morning'},
+     return json([{...sample,date_local:'2026-09-14',study_day:14,template_date:'2026-09-11',mode:'morning',
+                   version:'activity_v2',outdoor_status:'reported',vehicle_status:'reported'},
                   {...sample,date_local:'2026-09-11',study_day:11,template_date:'',mode:'evening',
                    short_outings:[],outings_status:'unreported',hours:[{hour:24,vehicle:15,unreported:45}]}]);
    }
@@ -125,6 +126,7 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
   await page.waitForSelector('#activityDiaryDate');
   const diaryBody=page.locator('#activityDiaryBody');
   assert.match(await diaryBody.innerText(),/次晨补填.*沿用并核对 2026-09-11/);
+  assert.match(await diaryBody.innerText(),/户外 · 有时段记录.*乘车 · 有时段记录/);
   assert.match(await diaryBody.innerText(),/次日 00:15/);
   await diaryBody.locator('summary').click();
   assert.match(await diaryBody.innerText(),/室内工作或学习 45 分钟.*其中短时户外 15 分钟/);
@@ -208,7 +210,7 @@ function form(day, history=false){return {key:'morning',version:'formal_v1',task
   await page.setViewportSize({width:390,height:844});await page.goto('http://localhost/p/test');
   await page.waitForSelector('#home:not(.hidden)');
   assert.match(await page.locator('#currentTasks').innerText(),/教学测试通过/);
-  assert.match(await page.locator('#currentSummary').innerText(),/本日采集完成/);
+  assert.match(await page.locator('#currentSummary').innerText(),/当前任务已完成/);
   assert.doesNotMatch(await page.locator('#currentTasks').innerText(),/7200|不足/);
   portalState={...baseState,forms:[form('2026-09-14'),form('2026-09-01',true)],lighting_tasks:[{status:'missing',date_local:'2026-09-01',is_makeup:true,is_history:true,study_day:1,time_scope:{range:'9月1日'}}]};
   await page.reload();await page.waitForSelector('#home:not(.hidden)');

@@ -1,6 +1,8 @@
-# LEHUE-Manager v0.7.0
+# LEHUE-Manager v0.8.0
 
-本版与 LEHUE Mobile Android 0.8.0 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
+本版与 LEHUE Mobile Android 0.9.0 联调。移动端仓库的 `scripts/manager-revision.txt` 记录用于复现联调的 Manager 提交。部署时完整检出本仓库，保留 `server/app/web/admin_scripts.json` 和其中列出的脚本。部署配置、运行库和对象存储均独立维护。
+
+本版使用 [formal_v2 问卷](docs/06_FORMAL_DAILY_QUESTIONNAIRES.md)和 [activity_v2 日记](docs/11_ACTIVITY_DIARY.md)。睡前改问佩戴异常与次晨起床约束，晨起六项体验保留。Android 端经用户选择后按研究日期和完成回执提醒，Manager 的暂停联系状态会在下次联网核对后生效。教学文件格式和逐小时质控见[试点核验](docs/12_PILOT_QC.md)。
 
 新增[选填活动日记](docs/11_ACTIVITY_DIARY.md)。提交睡前问卷后可按时段记录，次晨交完晨间问卷可以补记。主试在被试列表查看，PI 在「系统」下载原始日记和逐小时数据。跳过日记不影响问卷进度、有效日、结题或补贴。
 
@@ -8,7 +10,7 @@
 
 现场操作请先看 [临时中断、提前结束与立即退出](docs/10_FIELD_INTERRUPTION_HANDLING.md)。部署、迁移和故障演练见 [采集鲁棒性与恢复验收](docs/09_ROBUSTNESS_AND_RECOVERY.md)。
 
-冻结前生命周期语义：准备阶段由真实 GPS 回传和可解析的 Lighting 测试共同自动触发 Ready；测试文件只验证上传与解析链路，不要求正式全天时长或覆盖量。入组问卷使用外部问卷星，不在 LEHUE Portal 填写。正式开始后 `start_date` 锁定。结束时先固定最后 exposure day 并进入 `awaiting_final_morning`，Portal 继续开放最终晨间、S2 与必要补传，完成后才正式 `completed`。设备始终按 `returning → returned → available` 的物理事实流转。Lighting 正式 raw 通过 Portal 直传私有 OSS；文件名仅作 provenance，归属以 Portal token 与明确任务为主。
+准备阶段由真实 GPS 回传和通过格式及采样间隔检查的 Lighting 短测共同自动触发 Ready。短测不要求全天记录量。入组问卷使用外部问卷星，不在 LEHUE Portal 填写。正式开始后 `start_date` 锁定。结束时先固定最后 exposure day 并进入 `awaiting_final_morning`，Portal 继续开放最终晨间、S2 与必要补传，完成后才正式 `completed`。设备始终按 `returning → returned → available` 的物理事实流转。Lighting 正式 raw 通过 Portal 直传私有 OSS；文件名仅作 provenance，归属以 Portal token 与明确任务为主。
 
 **LEHUE = Light Exposure Histories in Urban Environments**
 
@@ -76,7 +78,7 @@ LEHUE-Manager/
 - 同一候选只能绑定一个 participant ID，旧页面再次赋号会返回已绑定编号。结束曝光前仍可延期；结束曝光后普通编辑锁定实验日期，保留备注、批次和负责 RA 的编辑，不会恢复 GPS 或设备占用。
 - 曝光结束后，最终晨间问卷在最终实验日次日开放，睡前问卷仍可补填。GPS 凭据在收尾期间接收实验期内缓存，结束时刻之后的新记录只确认收件而不入研究库，避免卡住手机上传队列；结题或重置凭据后旧凭据失效。
 - 即使主试尚未点击结束曝光，超过计划结束日期后 Portal 也不再要求启动新 Lighting，最终任务固定在最后实验日；S2 和正式结题仍由主试结束曝光后开启。正常结题检查最终晨间、睡前、S2、合格的最终 Lighting，以及实验期内所有已发起但尚未完成的上传。无法补齐时填写原因强制结题，缺项保留在操作记录中。
-- 准备测试的 GPS 须在本次准备后实际记录并及时回传（允许 1 分钟时钟差、最多 10 分钟传输延迟），单纯收到旧缓存不触发 Ready；已通过的测试不会因时间推移自动过期。Lighting 短时教学上传显示“教学测试通过”，不套用正式日 7200 门槛。
+- 准备测试的 GPS 须在本次准备后实际记录并及时回传（允许 1 分钟时钟差、最多 10 分钟传输延迟），单纯收到旧缓存不触发 Ready；已通过的测试不会因时间推移自动过期。Lighting 短测需至少两条含时间、未饱和光度值及原始光谱的有效记录，目标间隔 10 秒。PI 可在系统页下载逐小时光谱质控。详见 [S0、教学短测与光谱质控](docs/12_PILOT_QC.md)。
 - 取消准备必须明确设备实际去向；已交付的设备进入待回收。确认收回后可整备为可用，或直接转维修/停用。设备编辑载入已有序列号。换机只登记已发生的交接，补录过去日期须填写实际时间，交接时间与登记时间分别保留。
 - S0 来源 ID 在候选池可核对并提供已有来源候选值；同一人跨来源导入时整份拒绝，避免静默改归来源。人工纠正过的旧联系方式只保留在原始导入证据中，不再用作身份匹配别名。
 - Daily QC 对同一个实验日直接核对 `evening[d] + morning[d] + lighting[d] + gps[d]`；前一实验日到 `QC_DAY_CLOSE_HOUR` 后才产生缺失提醒，补齐后下一次 QC 自动恢复。

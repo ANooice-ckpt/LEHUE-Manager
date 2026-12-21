@@ -140,11 +140,23 @@ def _normalize_seq(value: str) -> str:
     return str(value or "").strip().removesuffix(".0")
 
 
+def _phone(row: dict[str, str]) -> str:
+    # A blank or skipped contact item must never fall through to "手机系统".
+    # Question numbers and explicit phone labels vary across survey batches.
+    value = _pick_exact(row, ["手机号", "手机号码", "联系电话", "联系方式（手机）", "手机", "电话"])
+    value = value or _pick(row, ["手机号", "联系电话", "电话号码"])
+    return value if re.fullmatch(r"\+?[0-9]{6,16}", _normalize_contact(value)) else ""
+
+
+def _legacy_os_phone(value: str, phone_os: str) -> bool:
+    return bool(value and value == phone_os and not re.search(r"[0-9]{6}", value))
+
+
 def _stable_keys(source_seq: str, phone: str, wechat: str, source_id: str = "default") -> list[str]:
     keys: list[str] = []
     if source_seq := _normalize_seq(source_seq):
         keys.append(f"seq:{source_id}:{source_seq}")
-    if phone := _normalize_contact(phone):
+    if re.fullmatch(r"\+?[0-9]{6,16}", phone := _normalize_contact(phone)):
         keys.append(f"phone:{phone}")
     if wechat := _normalize_contact(wechat).lower():
         keys.append(f"wechat:{wechat}")
@@ -152,11 +164,14 @@ def _stable_keys(source_seq: str, phone: str, wechat: str, source_id: str = "def
 
 
 def _mechanism_category(fixed: str, daylight: str) -> str:
-    normalized_fixed = re.sub(r"[—–－]", "-", fixed).replace(" ", "")
+    normalized_fixed = re.sub(r"\s+", "", fixed).replace("％", "%")
     fixed_group = ""
-    if normalized_fixed == "50%-75%" or "大于75" in normalized_fixed:
+    # The previous 50%–75% bin straddles the new inclusive 75% cut-off.
+    # Keep it unclassified, along with people without a fixed main location.
+    if normalized_fixed in {"大于75%", "至少75%", "≥75%", ">=75%", "75%及以上", "75%以上", "大于等于75%"}:
         fixed_group = "固定位置主导"
-    elif "小于50" in normalized_fixed or normalized_fixed == "不固定":
+    elif (normalized_fixed in {"小于50%", "不足50%", "<50%", "＜50%"}
+          or re.fullmatch(r"50%[至到~～—–－-](?:不足|小于|<|＜)75%", normalized_fixed)):
         fixed_group = "非固定位置主导"
     daylight_group = ""
     if daylight in {"一般", "较多", "很多"}:
@@ -166,13 +181,30 @@ def _mechanism_category(fixed: str, daylight: str) -> str:
     return f"{fixed_group} × {daylight_group}" if fixed_group and daylight_group else ""
 
 
+def reference_only(willingness: str) -> bool:
+    return willingness.strip().startswith(("不愿意", "不参加", "不参与", "拒绝参加", "拒绝参与"))
+
+
+def candidate_view(row: dict) -> dict:
+    # Apply current strata to old snapshots without mutating any stored answer.
+    if row["fixed_position_ratio"]:
+        row["exposure_mechanism"] = _mechanism_category(row["fixed_position_ratio"], row["indoor_daylight"])
+    if _legacy_os_phone(row["phone"], row["phone_os"]):
+        row["phone"] = ""
+    row["reference_only"] = reference_only(row["willingness"]) and not row["linked_participant_id"]
+    if row["reference_only"]:
+        for field in ("name", "phone", "wechat", "notes", "contact_next_action"):
+            row[field] = ""
+    return row
+
+
 def _mapped(row: dict[str, str]) -> dict[str, str]:
     fixed = _preferred(row, ["典型工作/学习日中，您的工作/学习时间有多少比例在同一个固定工位、座位或学习位完成"], ["固定工位", "固定位置"])
     daylight = _preferred(row, ["自然光是否充足"], ["自然光充足"])
     return {
         "source_seq": _normalize_seq(_pick_exact(row, ["序号"]) or _pick(row, ["序号"])),
         "name": _preferred(row, ["姓名或称呼", "姓名", "称呼"]),
-        "phone": _preferred(row, ["您的手机号（仅实验负责人可见）", "手机号", "联系电话"], ["手机", "电话"]),
+        "phone": _phone(row),
         "wechat": _preferred(row, ["微信号", "微信"]),
         "sex": _preferred(row, ["您的性别", "性别"]),
         "age_group": _preferred(row, ["您的年龄", "年龄"]),
@@ -194,7 +226,7 @@ def _mapped(row: dict[str, str]) -> dict[str, str]:
         "commute_mode": _preferred(row, ["典型工作或学习日中，您的主要通勤方式是", "主要通勤方式"]),
         "commute_duration": _preferred(row, ["您典型工作/学习日的单程通勤时间约为", "单程通勤时间"]),
         "phone_os": _preferred(row, ["您的手机系统是", "手机系统"]),
-        "willingness": _preferred(row, ["您是否愿意参与本研究并接受补贴", "参与本研究并接受补贴"], ["是否愿意参与"]),
+        "willingness": _preferred(row, ["您是否愿意参与本研究并接受补贴", "参与本研究并接受补贴"], ["是否愿意参与", "是否愿意参加", "是否愿意在", "是否愿意接受邀请", "参与意愿"]),
         "pickup_method": _preferred(row, ["您更方便的设备领取和归还方式", "设备领取和归还方式", "领取和归还方式"], ["领取", "归还"]),
         "availability": _preferred(row, ["您方便参与实验的时间段是", "方便参与实验的时间段", "可参与时间"], ["参与实验的时间"]),
     }
@@ -256,6 +288,8 @@ def import_s0(filename: str, raw: bytes, operator: str, source_id: str = "defaul
                 raise ValueError(f"第 {row_number} 行的序号/联系方式对应不同候选人，整份导入已取消，请先核对")
             old = next(iter(matches.values()), {})
             if old:
+                if _legacy_os_phone(old.get("phone", ""), old.get("phone_os", "")):
+                    old = {**old, "phone": ""}
                 if old.get("s0_import_uid") and old.get("s0_source_id", "default") != source_id:
                     raise ValueError(f"第 {row_number} 行对应来源 {old['s0_source_id']} 的已有候选人，不能改归来源 {source_id}；整份导入已取消，请核对来源及重复报名记录")
                 for field in ("phone", "wechat"):

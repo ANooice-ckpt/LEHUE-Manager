@@ -23,7 +23,7 @@ CANDIDATE_EDIT_FIELDS = [
 
 def list_candidates():
     with identity_db() as conn:
-        return [dict(r) for r in conn.execute(
+        return [s0_import.candidate_view(dict(r)) for r in conn.execute(
             """SELECT c.candidate_uid,c.linked_participant_id,c.name,c.phone,c.wechat,c.source,c.sex,c.age_group,
                       beijing_based,identity_type,education,health_rating,work_schedule,chronotype,activity_mode,
                       fixed_position_ratio,screen_time_ratio,indoor_daylight,artificial_light_reliance,
@@ -112,6 +112,8 @@ def promote_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
         cand = conn.execute("SELECT * FROM identity_data.candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
         if not cand:
             raise ValueError("candidate not found")
+        if s0_import.reference_only(cand["willingness"]) and not cand["linked_participant_id"]:
+            raise ValueError("筛选问卷中已明确不参与设备实验，保留作参考调查，不能直接赋 ID")
         existing_ids = [row["participant_id"] for row in conn.execute(
             "SELECT participant_id FROM study_subjects WHERE candidate_uid=? ORDER BY participant_id", (candidate_uid,),
         )]

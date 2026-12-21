@@ -268,6 +268,15 @@ def subject_activity_diaries(participant_id: str, operator=Depends(require_opera
     return activity.subject_diaries(participant_id)
 
 
+@router.get("/api/v1/web/questionnaires/export")
+def export_questionnaires(operator=Depends(require_pi)):
+    data, count = service.questionnaire_export()
+    service.audit(operator.username, "questionnaire.export", detail={"response_count": count})
+    return Response(data, media_type="application/x-ndjson",
+                    headers={"Content-Disposition": 'attachment; filename="questionnaires.jsonl"',
+                             "Cache-Control": "no-store"})
+
+
 @router.get("/api/v1/web/activity-diaries/export")
 def export_activity_diaries(operator=Depends(require_pi)):
     archive, days = activity.export_diaries()
@@ -378,6 +387,15 @@ def incidents(operator=Depends(require_operator)):
 @router.get("/api/v1/web/lighting")
 def lighting_uploads(participant_id: str = "", date_local: str = "", operator=Depends(require_operator)):
     return service.list_lighting_uploads(participant_id, date_local)
+
+
+@router.get("/api/v1/web/lighting/hourly-export")
+def export_lighting_hourly(operator=Depends(require_pi)):
+    archive, files = light_service.export_hourly_qc()
+    service.audit(operator.username, "lighting.hourly_export", detail={"file_count": files})
+    return Response(archive, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="lighting-hourly-qc.zip"',
+    })
 
 
 @router.post("/api/v1/web/lighting/upload")

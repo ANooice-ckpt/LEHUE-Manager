@@ -7,6 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from test_web_admin import _reload_stack
+from test_lighting_s0 import _teaching_csv
 from test_freeze_p0 import _clock, _subject, MORNING
 from test_test_snapshot import _stack
 
@@ -96,7 +97,7 @@ def test_teaching_requires_recent_recording_and_short_light_is_success(runtime, 
     token = card["portal_url"].rsplit("/", 1)[1]
     today = svc.local_today()
     short_file = tmp_path / "teaching.csv"
-    short_file.write_bytes(b"Photopic Lux,Melanopic,Is Saturate\n100,80,No\n")
+    short_file.write_bytes(_teaching_csv(today))
     light.store_upload_path("001", today, "test.csv", short_file, "test", is_test=True)
     now = datetime.now(timezone.utc)
     stamp = lambda dt: dt.isoformat().replace("+00:00", "Z")

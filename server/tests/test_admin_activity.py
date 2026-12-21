@@ -70,10 +70,52 @@ def test_activity_review_and_export(monkeypatch, tmp_path):
     assert hours[12]["outdoor"] == hours[12]["short_outdoor"] == "15"
     assert hours[0]["unreported"] == hours[50]["unreported"] == "60"
     assert hours[0]["no_outdoor_day"] == "0" and hours[50]["no_outdoor_day"] == "1"
+    assert hours[0]["outdoor_status"] == "reported" and hours[50]["outdoor_status"] == "none"
+    assert hours[0]["vehicle_status"] == "reported" and hours[0]["no_vehicle_day"] == "0"
+    assert hours[0]["client_started_at_utc"] == NOW and hours[0]["client_submitted_at_utc"] == NOW
     assert hours[24]["participant_id"] == "001" and hours[24]["vehicle"] == "10"
     assert hours[24]["date_local"] == "2026-09-01" and hours[24]["clock_date"] == "2026-09-02"
+    assert [i for i, row in enumerate(hours) if row["clock_overlap"] == "1"] == [24, 25]
     with dbmod.db() as conn:
         log = conn.execute("SELECT * FROM audit_log WHERE action='activity_diary.export'").fetchall()
         assert len(log) == 1 and log[0]["operator_username"] == "pi"
         assert json.loads(log[0]["detail_json"]) == {"diary_count": 3}
         assert conn.execute("SELECT count(*) FROM activity_diaries").fetchone()[0] == 6
+
+
+def test_v2_explicit_zero_unreported_and_uncertain_vehicle_are_distinct(monkeypatch, tmp_path):
+    _, dbmod, *_ = _reload_stack(monkeypatch, str(tmp_path))
+    from app.modules.admin.activity import export_diaries
+
+    with dbmod.db() as conn:
+        conn.execute("""INSERT INTO study_subjects(participant_id,status,start_date,end_date,created_at_utc,updated_at_utc)
+            VALUES('001','running','2026-09-01','2026-09-14',?,?)""", (NOW, NOW))
+        for day, status in enumerate(("none", "unreported", "unknown"), start=1):
+            conn.execute("""INSERT INTO activity_diaries(participant_id,date_local,study_day,version,
+                mode,is_workday,segments_json,short_outings_json,outings_status,outdoor_status,vehicle_status,
+                client_started_at_utc,client_submitted_at_utc,submitted_at_utc,calendar_date_local,study_timezone)
+                VALUES('001',?,?,'activity_v2','evening',1,'[]','[]','none','none',?,?,?,?,'2026-09-03','Asia/Shanghai')""",
+                (f"2026-09-0{day}", day, status, NOW, NOW, NOW))
+    archive, total = export_diaries()
+    assert total == 3
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        rows = list(csv.DictReader(io.StringIO(z.read("activity_hours.csv").decode("utf-8-sig"))))
+    assert len(rows) == 72
+    assert [(row["vehicle_status"], row["no_vehicle_day"]) for row in rows[::24]] == [
+        ("none", "1"), ("unreported", "0"), ("unknown", "0")]
+    assert all(row["no_outdoor_day"] == "1" and row["clock_overlap"] == "0" for row in rows)
+
+
+def test_upgrade_preserves_v1_rows_and_is_idempotent(monkeypatch, tmp_path):
+    import sqlite3
+    _, dbmod, *_ = _reload_stack(monkeypatch, str(tmp_path))
+    with sqlite3.connect(":memory:") as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE activity_diaries(version TEXT, outings_status TEXT);
+            INSERT INTO activity_diaries VALUES('activity_v1', 'none');
+        """)
+        dbmod._ensure_diary_columns(conn)
+        dbmod._ensure_diary_columns(conn)
+        original = dict(conn.execute("SELECT * FROM activity_diaries").fetchone())
+        assert original == dict(version="activity_v1", outings_status="none", outdoor_status=None, vehicle_status=None)

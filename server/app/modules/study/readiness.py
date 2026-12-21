@@ -16,12 +16,15 @@ def preparation_gps_received(conn: sqlite3.Connection, participant_id: str, prep
 
 
 def preparation_results(conn: sqlite3.Connection, participant_id: str, prepared_at: str):
-    """Prefer a readable upload, otherwise return the latest failure to the participant."""
+    """Current parser records short-run format failures in parse_error.
+    Keep prior QC decisions without rescanning historical teaching files.
+    """
     if not prepared_at:
         return False, None
     gps_ok = preparation_gps_received(conn, participant_id, prepared_at)
     light = conn.execute(
-        """SELECT *, (quality<>'unreadable' AND records_total>0) AS teaching_passed
+        """SELECT *, (quality<>'unreadable' AND records_total>0
+                      AND (parse_error='' OR parser_version IN ('light-v4','light-v5'))) AS teaching_passed
            FROM lighting_files WHERE participant_id=? AND is_test=1 AND upload_status='qc'
              AND uploaded_at_utc>=?
            ORDER BY teaching_passed DESC, uploaded_at_utc DESC, id DESC LIMIT 1""",

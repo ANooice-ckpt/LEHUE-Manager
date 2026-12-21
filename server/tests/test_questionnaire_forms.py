@@ -22,15 +22,19 @@ EVENING_ANSWERS = {
     "day_mood": 2,
     "day_activation": -1,
     "nap_duration": "within_30_minutes",
-    "device_status": {"gps": "normal", "lighting": "brief_interruption"},
+    "wear_events": ["light_off", "phone_away"], "wear_periods": ["afternoon"],
+    "next_wake_constraint": "yes",
 }
 
 
 def test_form_registry_is_external_and_complete():
-    assert FORM_VERSION == "formal_v1"
+    assert FORM_VERSION == "formal_v2"
     assert [form["key"] for form in list_forms()] == ["morning", "evening"]
     assert len(get_form("morning")["questions"]) == 10
-    assert len(get_form("evening")["questions"]) == 6
+    assert len(get_form("evening")["questions"]) == 8
+    assert len(get_form("evening", "formal_v1")["questions"]) == 6
+    assert get_form("morning")["questions"][0]["key"] == "alertness"
+    assert len([q for q in get_form("morning")["questions"] if q["type"] == "scale"]) == 6
     assert validate_answers(get_form("morning"), MORNING_ANSWERS) == MORNING_ANSWERS
     assert validate_answers(get_form("evening"), EVENING_ANSWERS) == EVENING_ANSWERS
     assert not {"participant_id", "date_local"}.intersection(MORNING_ANSWERS)
@@ -43,6 +47,11 @@ def test_form_registry_is_external_and_complete():
         ("morning", {**MORNING_ANSWERS, "sleep_quality": 4}),
         ("morning", {**MORNING_ANSWERS, "sleep_influences": ["none", "environment"]}),
         ("evening", {**EVENING_ANSWERS, "device_status": {"gps": "normal"}}),
+        ("evening", {**EVENING_ANSWERS, "wear_events": ["none", "phone_away"]}),
+        ("evening", {**EVENING_ANSWERS, "wear_events": ["uncertain", "light_off"]}),
+        ("evening", {**EVENING_ANSWERS, "wear_events": ["none"]}),
+        ("evening", {**EVENING_ANSWERS, "wear_periods": ["unknown", "morning"]}),
+        ("evening", {**EVENING_ANSWERS, "next_wake_constraint": ""}),
     ],
 )
 def test_form_validation_rejects_invalid_answers(form_key, answers):

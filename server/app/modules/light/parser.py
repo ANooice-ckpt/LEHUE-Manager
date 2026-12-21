@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 EXPECTED_SAMPLES = 7200
 VALID_THRESHOLD_PCT = 90.0
-PARSER_VERSION = "light-v5"
+PARSER_VERSION = "light-v6"
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".txt"}
 CONTENT_DATE_WARNING = "文件已收到，但记录时间似乎与本实验日不符，请确认是否选错文件并重新上传"
 TIME_LABELS = ("modify time", "modified time", "record time", "recorded time", "date time", "datetime", "timestamp", "time")
@@ -306,7 +306,38 @@ def _content_date_warning(parsed_dates: set[date], date_local: str) -> str:
     ) else ""
 
 
-def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: str, require_spectrum: bool) -> dict:
+def _hourly_summary(day: date, bins: dict[int, int]) -> list[dict]:
+    """Describe recorded time, never infer wear from the instrument's clock.
+
+    One bitmask per local 10 s bin. A duplicated timestamp cannot buy coverage.
+    Absent bins include times outside recording, so these are clock-hour checks,
+    not compliance denominators. Hours after midnight retain the exposure day.
+    """
+    if not bins:
+        return []
+    rows = []
+    for hour in range(max(23, max(bins) // 360) + 1):
+        seen = valid = spectral = saturated = gap = longest = 0
+        for idx in range(hour * 360, (hour + 1) * 360):
+            flags = bins.get(idx, 0)
+            seen += bool(flags)
+            saturated += bool(flags & _SATURATED)
+            valid += bool(flags & _VALID)
+            spectral += bool(flags & _SPECTRAL)
+            gap = 0 if flags & _SPECTRAL else gap + 10
+            longest = max(longest, gap)
+        rows.append(dict(hour=hour, clock_date=(day + timedelta(days=hour // 24)).isoformat(),
+                         clock_hour=hour % 24, observed_bins=seen, missing_bins=360-seen,
+                         valid_bins=valid, spectrum_bins=spectral, saturated_bins=saturated,
+                         longest_spectrum_gap_seconds=longest))
+    return rows
+
+
+_OBSERVED, _VALID, _SPECTRAL, _SATURATED = 1, 2, 4, 8
+
+
+def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: str,
+               require_spectrum: bool, teaching: bool = False) -> dict:
     suffix = Path(filename or "").suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
         raise ValueError("Lighting 只支持 .csv、.xlsx 或 .txt")
@@ -318,6 +349,8 @@ def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: st
     timestamps: set[datetime] = set()
     valid_times: set[datetime] = set()
     spectral_times: set[datetime] = set()
+    origin = date.fromisoformat(date_local) if date_local and not teaching else None
+    bins: dict[int, int] = {}
     total = len(records)
     photopic_values: list[float] = []
     melanopic_values: list[float] = []
@@ -337,7 +370,16 @@ def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: st
         saturated += int(is_saturated)
         photopic = record.get("photopic")
         melanopic = record.get("melanopic")
-        if photopic is not None and melanopic is not None and not is_saturated:
+        usable = photopic is not None and melanopic is not None and not is_saturated
+        if when is not None and origin is not None:
+            offset = (when.date() - origin).days
+            if offset in (0, 1):
+                bucket = (24 * offset + when.hour) * 360 + when.minute * 6 + when.second // 10
+                flags = _OBSERVED | (_SATURATED if is_saturated else 0)
+                if usable:
+                    flags |= _VALID | (_SPECTRAL if record.get("spectrum") else 0)
+                bins[bucket] = bins.get(bucket, 0) | flags
+        if usable:
             if when is not None and record.get("spectrum"):
                 spectral_times.add(when)
             if has_clock and (when is None or when in valid_times):
@@ -354,10 +396,21 @@ def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: st
     record_start, record_end, coverage_minutes = _record_time_range(timestamps)
     warning = _content_date_warning(dates, date_local)
     if not warning:
-        if not has_clock and (require_spectrum or not has_saturation):
+        if not has_clock and (teaching or require_spectrum or not has_saturation):
             warning = "未识别到记录时间，请核对是否上传了完整的设备原始文件"
         elif has_clock and not timestamps:
             warning = "未能解析记录时间，请联系主试核对原始格式"
+        elif teaching:
+            if len(spectral_times) < 2:
+                warning = "请核对导出格式，至少需要两条含时间、照度和完整光谱且未饱和的记录。请勿上传汇总表。"
+            else:
+                recorded = sorted(spectral_times)
+                # Short teaching runs only need to demonstrate the intended cadence.
+                # Allow clock rounding and small vendor jitter without accepting
+                # arbitrary high-rate or minute-level configurations.
+                intervals = [(b-a).total_seconds() for a, b in zip(recorded, recorded[1:])]
+                if not 8 <= statistics.median(intervals) <= 12 or not any(8 <= s <= 12 for s in intervals):
+                    warning = "请将记录间隔设为 10 秒，重新短时试录后上传原件。"
         elif require_spectrum and len(spectral_times) * 100 < EXPECTED_SAMPLES * VALID_THRESHOLD_PCT:
             warning = "未识别到足量带光谱的有效记录，请核对完整原始文件或联系主试复核格式"
     return {
@@ -376,5 +429,6 @@ def parse_file(filename: str, path: Path, date_local: str, *, study_timezone: st
         "record_start": record_start,
         "record_end": record_end,
         "coverage_minutes": coverage_minutes,
+        "hourly_qc": _hourly_summary(origin, bins) if origin and warning != CONTENT_DATE_WARNING else [],
         "parse_error": warning if total else "未识别到 Photopic Lux / Melanopic 光谱记录",
     }

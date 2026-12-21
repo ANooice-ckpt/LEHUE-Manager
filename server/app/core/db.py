@@ -139,6 +139,8 @@ CREATE TABLE IF NOT EXISTS activity_diaries (
     segments_json TEXT NOT NULL,
     short_outings_json TEXT NOT NULL,
     outings_status TEXT NOT NULL CHECK(outings_status IN ('none','added','unknown','unreported')),
+    outdoor_status TEXT,
+    vehicle_status TEXT,
     client_started_at_utc TEXT NOT NULL,
     client_submitted_at_utc TEXT NOT NULL,
     submitted_at_utc TEXT NOT NULL,
@@ -186,6 +188,12 @@ CREATE TABLE IF NOT EXISTS lighting_files (
 
 CREATE INDEX IF NOT EXISTS idx_lighting_participant_date
 ON lighting_files(participant_id, date_local, uploaded_at_utc);
+
+CREATE TABLE IF NOT EXISTS lighting_hourly_qc (
+    upload_uid TEXT PRIMARY KEY REFERENCES lighting_files(upload_uid) ON DELETE CASCADE,
+    study_timezone TEXT NOT NULL,
+    hours_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS device_packs (
     pack_id TEXT PRIMARY KEY,
@@ -303,6 +311,8 @@ LIGHTING_COLUMNS = {
 QUESTIONNAIRE_COLUMNS = {
     "client_submitted_at_utc": "TEXT NOT NULL DEFAULT ''",
     "calendar_date_local": "TEXT NOT NULL DEFAULT ''",
+    "alertness_at_utc": "TEXT NOT NULL DEFAULT ''",
+    "moment_status": "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -390,6 +400,14 @@ def _ensure_lighting_columns(conn: sqlite3.Connection) -> None:
         if name not in existing:
             conn.execute(f"ALTER TABLE lighting_files ADD COLUMN {name} {declaration}")
     conn.execute("UPDATE lighting_files SET object_key=stored_path WHERE object_key='' AND stored_path<>''")
+
+
+def _ensure_diary_columns(conn: sqlite3.Connection) -> None:
+    # Leave v1 rows unchanged. Their explicit outdoor declarations are interpreted on read.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(activity_diaries)")}
+    for name in ("outdoor_status", "vehicle_status"):
+        if name not in existing:
+            conn.execute(f"ALTER TABLE activity_diaries ADD COLUMN {name} TEXT")
 
 
 def _ensure_questionnaire_columns(conn: sqlite3.Connection) -> None:
@@ -512,6 +530,7 @@ def init_db() -> None:
         _ensure_subject_columns(conn)
         _ensure_lighting_columns(conn)
         _ensure_questionnaire_columns(conn)
+        _ensure_diary_columns(conn)
         _ensure_field_operations(conn)
         _normalize_incident_statuses(conn)
         _normalize_subject_statuses(conn)

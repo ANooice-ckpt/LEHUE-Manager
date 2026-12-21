@@ -69,6 +69,14 @@
     .diary-times label{min-width:0;font-size:13px;color:var(--muted)}
     #diaryEditor{padding:10px;background:var(--soft);border-radius:12px;margin:12px 0}
     #diaryEditor h2{margin-top:0}
+    #diaryView #diaryOutdoor,#diaryView #diaryVehicle{background:var(--signal);border-color:var(--signal);color:#fff;font-weight:650;min-height:50px;font-size:16px}
+    #diaryView #diaryRides{background:var(--soft);border-radius:12px;padding:10px;margin:8px 0}
+    #diaryView #diaryStatus summary{cursor:pointer;padding:10px 0;color:var(--signal);font-size:13px}
+    #diaryView #diaryStatus button{font-size:13px}
+    #diaryView .diary-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:6px 0}
+    #diaryView .diary-choices button{padding:7px 3px;font-size:13px}
+    #diaryView #diaryRides .portal-note,#diaryView #diaryQuick h2{margin-top:5px}
+    #diaryView #diaryDraftNotice:empty,#diaryView #diarySource:empty,#diaryError:empty{display:none}
     #diaryView [hidden]{display:none}
     #diaryView .diary-bar{height:12px;border-radius:6px;overflow:hidden;display:flex;background:var(--soft);margin-top:15px}
     #diaryView .diary-bar span{min-width:0}
@@ -78,6 +86,25 @@
     #diaryPanel .task{background:var(--signal-soft);color:var(--text);border-color:transparent}
     #diaryPanel .desc{color:var(--muted)}
     #diaryPanel .code{background:var(--signal);color:white}
+    #fieldReminders{margin:8px 0 0;padding:0;border:0}
+    #fieldReminders .alert strong,#fieldReminders .alert span{font-size:13px!important;line-height:1.5}
+    #fieldReminders .alert-icon{font-size:12px!important}
+    #phaseOptions{display:flex;gap:8px;align-items:stretch}
+    #phaseOptions button,.q-shortcut{min-height:44px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--text);padding:7px 10px;font-size:14px;font-weight:600}
+    #phaseOptions button{flex:1}
+    #phaseOptions button[aria-pressed=true],.q-shortcut[aria-pressed=true]{border-color:var(--signal);background:var(--signal-soft);color:var(--signal)}
+    #questions .q-hint,#phaseHint,#formDraftNotice,#home .portal-note,#formScope{font-size:13px;line-height:1.5}
+    #questions .q-hint{color:var(--muted);margin:4px 0 9px}
+    #questions .q-shortcut{margin:8px 0}
+    #questions .q[aria-invalid=true] .q-title{color:var(--danger)}
+    #questions .q[aria-invalid=true] .q-title::after{content:' · 请作答';font-size:13px}
+    #questions .q-heading{font-size:16px;margin:20px 0 0}
+    #questions .recorder-hint{background:var(--signal-soft);border-radius:12px;padding:12px;color:var(--text);font-size:14px;line-height:1.6}
+    #questions .option,#questions .scale-option{min-height:44px;display:flex;align-items:center}
+    #questions .scale-option{justify-content:center}
+    #questions .option:has(:checked),#questions .scale-option:has(:checked){background:var(--signal-soft);border-color:var(--signal)}
+    #formScope strong,#formScope span{display:block}
+    #formView [hidden],#fieldReminders [hidden]{display:none!important}
   </style>
 </head>
 <body>
@@ -97,10 +124,22 @@
     <div id="eventStrip" class="event-strip"></div>
     <div class="progress"><div class="progress-row"><strong id="dayText">实验进度</strong><span id="dateText" class="subtitle" style="margin:0"></span></div><div class="track"><div id="progressBar"></div></div></div>
     <div class="welcome"><strong id="welcomeText">欢迎归队</strong></div>
+    <div id="fieldReminders" class="special hidden">
+      <div id="phasePicker" hidden>
+        <p class="portal-note" id="phaseHint">已过午夜。请按你现在的状态继续。</p>
+        <div id="phaseOptions">
+          <button data-phase="evening">还没睡</button>
+          <button data-phase="morning">已起床</button>
+        </div>
+      </div>
+      <div id="morningReminder" class="alert hidden"></div>
+      <div id="chargeReminder" class="alert hidden"></div>
+    </div>
     <div class="task-panel"><div class="panel-head"><h2>本日采集</h2><span id="currentSummary"></span></div><div id="currentTasks" class="tasks"></div></div>
     <div id="diaryPanel" class="task-panel hidden"><div class="panel-head"><h2>活动日记</h2><span>选填 · 不影响进度或补贴</span></div><div id="diaryTasks" class="tasks"></div></div>
     <div id="makeupPanel" class="task-panel makeup hidden"><div class="panel-head"><h2>待补采集</h2><span>上一实验日</span></div><div id="makeupTasks" class="tasks"></div></div>
     <details id="historyPanel" class="task-panel makeup hidden"><summary id="historySummary">更早待补记录</summary><p class="portal-note">按日期核对原始文件；只补填能够准确回忆的问卷，不确定时联系主试。</p><div id="historyTasks" class="tasks"></div></details><div class="special"><div class="special-title">系统提示</div><div id="gpsNotice" class="alert"></div><div id="notice" class="portal-note"></div></div>
+    <div id="fieldTips" class="portal-note"></div>
     <div class="more-grid"><button id="studyEntry" class="more-entry"><span class="entry-arrow">›</span><strong>实验信息与帮助</strong></button></div>
   </section>
   <section id="formView" class="card hidden"><div class="form-head"><div><div class="meta">Daily Questionnaire</div><h1 id="formTitle" style="font-size:24px"></h1><p class="subtitle" id="formDesc"></p></div><button id="backBtn" class="back">返回</button></div><div id="formScope" class="time-scope"></div><div id="formDraftNotice" class="portal-note" role="status"></div><div id="questions"></div><div id="formError" class="error"></div><button id="submitBtn" class="submit">提交本次记录</button></section>
@@ -111,31 +150,48 @@
       <button id="diaryBackBtn" class="back">返回</button>
     </div>
     <p class="portal-note" id="diaryHint"></p>
+    <p class="portal-note" id="diaryDraftNotice" role="status"></p>
     <div id="diaryBody">
       <div class="diary-options" id="diaryDayType" role="group" aria-label="这一天是">
         <button data-workday="1">工作或上课日</button><button data-workday="0">休息日</button>
       </div>
-      <button class="diary-wide" id="diaryTemplate" hidden></button>
+      <div id="diaryQuick">
+        <h2>这一天有户外活动或乘车吗？</h2>
+        <div class="diary-options"><button id="diaryOutdoor">＋ 记户外</button><button id="diaryVehicle">＋ 记乘车</button></div>
+        <div class="diary-options"><button id="diaryNeither" aria-pressed="false">两种都没有</button><button id="diarySkip">直接跳过</button></div>
+        <button id="diaryShort" class="diary-wide">＋ 记短时外出 · 只选小时和时长</button>
+        <button class="diary-wide" id="diaryTemplate" hidden></button>
+      </div>
       <div class="portal-note" id="diarySource" role="status"></div>
-      <div id="diaryBar" class="diary-bar" aria-hidden="true"></div><div id="diaryTicks"></div>
+      <div id="diaryRides" hidden>
+        <strong>上次的乘车时段要沿用吗？</strong>
+        <p class="portal-note" id="diaryRideTimes"></p>
+        <div class="diary-options"><button id="diaryRideEarlier">提前 1 小时</button><button id="diaryRideLater">推后 1 小时</button></div>
+        <div class="diary-options"><button id="diaryRideAccept">确认沿用</button><button id="diaryRideDismiss">不沿用</button></div>
+      </div>
+      <div id="diaryTimeline"><div id="diaryBar" class="diary-bar" aria-hidden="true"></div><div id="diaryTicks"></div></div>
       <div id="diarySummary" class="portal-note" role="status"></div>
       <div id="diaryRanges"></div>
-      <div class="diary-options"><button id="diaryAdd">＋ 添加时段</button><button id="diaryUndo">撤销上一步</button></div>
+      <div id="diaryOutings"></div>
+      <div class="diary-options" id="diaryTools"><button id="diaryAdd">＋ 其他场景</button><button id="diaryUndo">撤销上一步</button></div>
       <section id="diaryEditor" hidden>
         <h2 id="diaryEditorTitle"></h2>
         <div class="diary-times" id="diaryTimes"><label>从<select id="diaryStart"></select></label><label>到<select id="diaryEnd"></select></label></div>
         <div class="diary-options" id="diaryCategories" role="group" aria-label="主要活动"></div>
         <div class="diary-times" id="diaryExtraTimes"><label>大约在哪个小时<select id="diaryHour"></select></label><label>共在户外多久<select id="diaryMinutes"></select></label></div>
+        <div class="diary-choices" id="diaryQuickMinutes"><button data-minutes="5">5 分钟</button><button data-minutes="15">15 分钟</button><button data-minutes="30">30 分钟</button></div>
         <p class="portal-note" id="diaryEditHint"></p>
         <div class="diary-options"><button id="diaryCancel">取消</button><button id="diarySaveRange">保存这段</button></div>
       </section>
       <div id="diaryFinish">
-        <h2 id="diaryOutdoorQuestion">还有未记的短时户外活动吗？</h2>
-        <div id="diaryOutings"></div>
-        <button id="diaryShort" class="diary-wide">＋ 记一次短暂外出</button>
-        <div id="diaryExtraStatus" class="diary-options"><button data-outings="none">没有</button><button data-outings="unknown">记不清</button></div>
+        <details id="diaryStatus">
+          <summary id="diaryStatusTitle">没有或记不清？可分别标记</summary>
+          <div class="diary-options" id="diaryOutdoorStatus"><button data-status="none">没去户外</button><button data-status="unknown">户外记不清</button></div>
+          <div class="diary-options" id="diaryVehicleStatus"><button data-status="none">没乘车</button><button data-status="unknown">乘车记不清</button></div>
+          <p class="portal-note">再点一次可取消。没有选择且未记时段的活动会保留为未报告。</p>
+        </details>
         <details id="diaryPreview"><summary>按小时核对</summary><div id="diaryHours"></div></details>
-        <p class="portal-note">空白时段保留为未报告。提交后不能直接改写，跳过不影响其他任务。</p>
+        <p class="portal-note">只记得一类也可以。提交后不能直接修改，跳过不影响其他任务。</p>
         <button id="diarySubmitBtn" class="submit">核对并提交日记</button>
       </div>
     </div>
@@ -155,7 +211,11 @@ async function api(url,opts={}){
   if(!r.ok)throw Object.assign(new Error(data?.detail||`HTTP ${r.status}`),{status:r.status});
   return data;
 }
-function gpsText(g){if(state?.mode==='closing')return ['曝光已结束','请先完成 GPS 缓存补传，再关闭定位应用，无需开启新记录。','收尾'];if(g.status==='live')return ['回传正常','最近数据已收到','正常'];if(g.status==='backfilling')return ['正在补传','正在接收断网期间的记录','补传中'];if(g.status==='stale')return ['回传延迟','请确认 OwnTracks 正常运行','需留意'];if(g.status==='offline')return ['较久未回传','请检查手机定位与 OwnTracks','需检查'];return ['尚无记录','首次定位后会自动更新','等待中']}
+function gpsText(g){
+  if(window.LEHUEPortal && state?.mode!=='closing'&&['stale','offline'].includes(g.status)){
+    return ['定位回传延迟','请返回 LEHUE 采集页，检查权限、采集和补传状态。','需留意'];
+  }
+  if(state?.mode==='closing')return ['曝光已结束','请先完成 GPS 缓存补传，再关闭定位应用，无需开启新记录。','收尾'];if(g.status==='live')return ['回传正常','最近数据已收到','正常'];if(g.status==='backfilling')return ['正在补传','正在接收断网期间的记录','补传中'];if(g.status==='stale')return ['回传延迟','请确认 OwnTracks 正常运行','需留意'];if(g.status==='offline')return ['较久未回传','请检查手机定位与 OwnTracks','需检查'];return ['尚无记录','首次定位后会自动更新','等待中']}
 function showHome(){
   currentForm=null;
   currentLighting=null;
@@ -168,11 +228,46 @@ function showHome(){
   $('lightView').classList.add('hidden');
   $('home').classList.remove('hidden');
 }
-function lightText(x){if(x.waiting?.length)return [x.status==='done'?'已有合格原件 · 另有上传待确认':'上传待确认 · 点此继续','','!'];if(x.is_test&&x.test_passed)return ['教学测试通过 · 已收到可解析文件','done','✓'];if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
+function lightText(x){if(x.waiting?.length)return [x.status==='done'?'已有合格原件 · 另有上传待确认':'上传待确认 · 点此继续','','!'];if(x.is_test&&!x.test_passed&&x.uploaded)return [x.parse_error||'教学检查未通过，请选择含采样时间与原始光谱的完整文件','','!'];if(x.is_test&&x.test_passed)return ['教学测试通过 · 已收到可解析文件','done','✓'];if(x.status==='needs_review')return [x.message||'文件已收到，记录时段需核对，请联系研究人员','','!'];if(x.status==='pending')return ['上传中断，可继续','','!'];if(x.status==='uploaded')return ['已上传，等待检查','','·'];if(x.message&&x.quality!=='unreadable')return [x.message,'','!'];if(x.quality==='valid')return [`已完成 · 有效率 ${Number(x.valid_pct).toFixed(1)}%`,'done','✓'];if(x.quality==='insufficient')return [`文件已收到 · 有效样本 ${x.records_valid??'—'}/${x.records_expected??7200}（${Number(x.valid_pct).toFixed(1)}%），请核对文件`,'','!'];if(x.quality==='unreadable')return ['文件已收到，但内容无法解析，可重传','','!'];return ['上传 Lighting 文件','','›']}
 function formTask(f){const enabled=state.status==='running'&&!f.completed&&(f.study_day>0||f.key==='s2'),label=f.key==='morning'?'晨间问卷':f.key==='evening'?'睡前问卷':f.title,kind=!enabled?'disabled':f.is_makeup?'makeup':'primary',code=f.key==='morning'?'晨':f.key==='evening'?'晚':f.key.toUpperCase();return `<button class="task ${f.completed?'done':kind}" data-form="${esc(f.task_id)}" ${enabled?'':'disabled'}><span class="code">${code}</span><span><div class="name">${esc(label)}</div><div class="desc">${f.completed?'已完成 · ':''}${esc(f.time_scope.range)}${f.study_day?` · ${esc(f.experiment_date_local)} · Day ${f.study_day}`:''}</div></span><span class="right">${f.completed?'✓':'›'}</span></button>`}
 function lightTask(x){const enabled=state.status==='running',[text,style,right]=lightText(x),kind=!enabled?'disabled':x.is_makeup?'makeup':style||'primary';return `<button class="task ${kind}" data-lighting="${esc(x.date_local)}" ${enabled?'':'disabled'}><span class="code">光</span><span><div class="name">Lighting 上传</div><div class="desc">${esc(text)} · ${esc(x.date_local)}${x.study_day?` · Day ${x.study_day}`:''}</div></span><span class="right">${right}</span></button>`}
 function updateClock(){if(!state)return;const now=new Date(),zone=state.study_timezone||'Asia/Shanghai';$('clockDate').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'long',day:'numeric',weekday:'long'}).format(now);$('clockTime').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(now)}
-function openStudy(){const s=state.study||{},g=gpsText(state.gps),recommended=state.owntracks?.recommended_platform||'',config=state.owntracks?.available?`<div class="special"><strong>OwnTracks 配置下载</strong><div class="portal-note">请选择当前手机平台；两份配置使用同一个被试身份和 GPS 密码。</div><div class="config-downloads"><a class="submit ${recommended==='ios'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/ios" download>iOS 配置${recommended==='ios'?' · 推荐':''}</a><a class="submit ${recommended==='android'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/android" download>Android 配置${recommended==='android'?' · 推荐':''}</a></div></div>`:'';$('studyFacts').innerHTML=`<div class="cohort-stat"><strong>Day ${state.study_day||'—'} / ${state.total_days||'—'}</strong><span>${esc(s.start_date||'—')} → ${esc(s.end_date||'—')}</span></div><div class="cohort-stat"><strong>${esc(s.pack_id||'未登记')}</strong><span>设备包</span></div><div class="cohort-stat"><strong>${esc(g[2])}</strong><span>GPS · ${esc(g[1])}</span></div>`;$('studyHelp').innerHTML=config+`<details class="tutorial"><summary>GPS 使用教程</summary><div><strong>iOS</strong><ol><li>安装 OwnTracks，并允许“始终”定位、精确位置和后台定位。</li><li>如应用要求，先允许 External Configuration，再下载并导入 iOS 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol><strong>Android</strong><ol><li>安装 OwnTracks，并允许持续定位和后台运行。</li><li>关闭针对 OwnTracks 的激进省电或后台限制。</li><li>如应用要求，允许 External Configuration，再下载并导入 Android 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol></div></details><details class="tutorial"><summary>Lighting 使用 / 记录教程</summary><div><ol><li>每天起床后连接设备，先将前一天完整原始数据保存到手机，确认保存完成。</li><li>开启当天记录：Lighting Mode（Recorder），当前时间、20 小时、10 秒间隔；开始后断开蓝牙并正确佩戴。最后一日次晨只保存，不再开启新记录。</li><li>随后上传刚保存的文件并填写晨间问卷。上传失败保留文件、稍后重试，不要因此停止当天采集。</li><li>睡前填写睡前问卷，按教学要求放置并充电，不在当晚提前保存或结束记录。</li></ol><p>Portal 显示的是采集和上传状态；短时网络问题不等同于数据无效，可稍后补传。</p></div></details>`+(state.help||[]).map(x=>`<div class="special" style="margin-top:12px"><strong>${esc(x.title)}</strong><div class="portal-note">${esc(x.text)}</div></div>`).join('');$('studyDialog').showModal()}
+function openStudy(){const s=state.study||{},g=gpsText(state.gps),recommended=state.owntracks?.recommended_platform||'',config=!window.LEHUEPortal&&state.owntracks?.available?`<div class="special"><strong>OwnTracks 配置下载</strong><div class="portal-note">请选择当前手机平台；两份配置使用同一个被试身份和 GPS 密码。</div><div class="config-downloads"><a class="submit ${recommended==='ios'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/ios" download>iOS 配置${recommended==='ios'?' · 推荐':''}</a><a class="submit ${recommended==='android'?'recommended':''}" href="/api/v1/portal/${encodeURIComponent(token)}/owntracks/android" download>Android 配置${recommended==='android'?' · 推荐':''}</a></div></div>`:'';$('studyFacts').innerHTML=`<div class="cohort-stat"><strong>Day ${state.study_day||'—'} / ${state.total_days||'—'}</strong><span>${esc(s.start_date||'—')} → ${esc(s.end_date||'—')}</span></div><div class="cohort-stat"><strong>${esc(s.pack_id||'未登记')}</strong><span>设备包</span></div><div class="cohort-stat"><strong>${esc(g[2])}</strong><span>GPS · ${esc(g[1])}</span></div>`;$('studyHelp').innerHTML=config+(window.LEHUEPortal?`<p class="portal-note">请返回 LEHUE 采集页检查定位权限和回传状态。</p>`:`<details class="tutorial"><summary>GPS 使用教程</summary><div><strong>iOS</strong><ol><li>安装 OwnTracks，并允许“始终”定位、精确位置和后台定位。</li><li>如应用要求，先允许 External Configuration，再下载并导入 iOS 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol><strong>Android</strong><ol><li>安装 OwnTracks，并允许持续定位和后台运行。</li><li>关闭针对 OwnTracks 的激进省电或后台限制。</li><li>如应用要求，允许 External Configuration，再下载并导入 Android 配置。</li><li>确认使用 Move 模式，等待本 Portal 显示真实 GPS 回传成功。</li></ol></div></details>`)+`<details class="tutorial"><summary>Lighting 使用 / 记录教程</summary><div><ol><li>首日直接开始当天记录。之后每天起床后先记录此刻的困倦程度，再连接设备并保存前一天的完整原件。</li><li>开启当天记录：Lighting Mode（Recorder），当前时间、20 小时、10 秒间隔；开始后断开蓝牙并正确佩戴。最后一日次晨只保存，不再开启新记录。</li><li>随后完成晨间问卷，上传刚保存的文件。上传失败保留文件、稍后重试，不要因此停止当天采集。</li><li>睡前填写睡前问卷，按教学要求放置并充电，不在当晚提前保存或结束记录。</li></ol><p>Portal 显示的是采集和上传状态；短时网络问题不等同于数据无效，可稍后补传。</p></div></details>`+(state.help||[]).filter(x=>!window.LEHUEPortal||!x.title.includes('OwnTracks')).map(x=>`<div class="special" style="margin-top:12px"><strong>${esc(x.title)}</strong><div class="portal-note">${esc(x.text)}</div></div>`).join('');$('studyDialog').showModal()}
+let phaseChoice=null, reminderRequest=null, readyToOpen=false;
+function phase(){
+  return state.field_reminders?.choose_phase&&phaseChoice?.day===state.calendar_date_local?phaseChoice.key:'';
+}
+function choosePhase(key){
+  phaseChoice={key,day:state.calendar_date_local};
+  render();
+  const task=state.forms?.find(t=>t.key===key&&!t.is_makeup&&!t.completed);
+  if(task)openForm(task.task_id);
+}
+function handlePendingReminder(){
+  if(!readyToOpen||!reminderRequest||syncing||refreshing)return;
+  const {key,day}=reminderRequest;
+  reminderRequest=null;
+  if(!state||currentForm||currentLighting||currentDiary||state.status!=='running'||state.read_only||
+     state.mode==='preparation'||state.reminder_paused||state.reminder_paused_dates?.includes(day))return;
+  const id=key+':'+day;
+  const task=state.forms?.find(t=>t.key===key&&t.date_local===day&&t.task_id===id);
+  if(!task||task.is_makeup||task.completed||hasReceipt(state,id)||drafts.get(id)?.sentAt||
+      (key==='evening'&&task.moment_available===false))return;
+  if(state.field_reminders?.choose_phase)phaseChoice={key,day:state.calendar_date_local};
+  openForm(id);
+}
+window.lehueOpenReminder=(key,day)=>{
+  if(!['morning','evening'].includes(key)||typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day))return;
+  if(currentForm||currentLighting||currentDiary||syncing)return;
+  reminderRequest={key,day};
+  handlePendingReminder();
+};
+function formHandled(draft){
+  if(!['morning','evening'].includes(draft.key))return;
+  try{
+    if(typeof window.LEHUEPortal?.formHandled==='function')window.LEHUEPortal.formHandled(draft.key,draft.day);
+  }catch{/* The server receipt remains authoritative on older Android clients. */}
+}
 function render(){
   $('loading').classList.add('hidden');
   $('home').classList.remove('hidden');
@@ -184,11 +279,17 @@ function render(){
   $('progressBar').style.width=Math.max(0,Math.min(100,p.percent||0))+'%';
   $('welcomeText').textContent=(state.read_only?'实验已完成 · ':'被试 ')+state.participant_id;
   const forms=state.forms||[],lights=state.lighting_tasks||[];
-  const currentForms=forms.filter(x=>!x.is_makeup),currentLights=lights.filter(x=>!x.is_makeup);
+  const choosing=state.field_reminders?.choose_phase, selected=phase();
+  const priorNight=t=>t.key==='evening'&&t.date_local!==state.calendar_date_local
+    &&(selected==='morning'||t.moment_available===false);
+  const main=forms.filter(t=>!t.is_makeup&&!priorNight(t));
+  const currentForms=main.filter(t=>!choosing||t.key==='s2'||t.key===selected);
+  const currentLights=lights.filter(x=>!x.is_makeup&&(!choosing||selected==='morning'));
   const currentHtml=[...currentForms.map(formTask),...currentLights.map(lightTask)];
-  const makeupHtml=[...forms.filter(x=>x.is_makeup&&!x.is_history).map(formTask),...lights.filter(x=>x.is_makeup&&!x.is_history).map(lightTask)];
+  const makeupHtml=[...forms.filter(t=>!t.is_history&&!t.completed&&(t.is_makeup||priorNight(t)))
+      .map(t=>formTask({...t,is_makeup:true})),...lights.filter(x=>x.is_makeup&&!x.is_history).map(lightTask)];
   const historyHtml=[...forms.filter(x=>x.is_history).map(formTask),...lights.filter(x=>x.is_history).map(lightTask)];
-  const remaining=currentForms.filter(x=>!x.completed).length+currentLights.filter(x=>!(x.is_test?x.test_passed:x.status==='done')).length;
+  const remaining=currentForms.filter(x=>!x.completed).length+currentLights.filter(x=>x.waiting?.length||!(x.is_test?x.test_passed:x.status==='done')).length;
   const waiting=!currentHtml.length&&!state.read_only;
   $('currentTasks').innerHTML=currentHtml.join('');
   $('historyTasks').innerHTML=historyHtml.join('');
@@ -196,9 +297,11 @@ function render(){
   $('historySummary').textContent='更早待补记录 · '+historyHtml.length+' 项';
   $('makeupTasks').innerHTML=makeupHtml.join('');
   $('makeupPanel').classList.toggle('hidden',!makeupHtml.length);
-  $('currentSummary').textContent=state.read_only?'只读':waiting?(d?'请按提示开始记录，稍后填写睡前问卷':'暂无开放任务'):remaining?remaining+' 项待完成':'本日采集完成';
+  const beforeSleep=state.field_reminders?.morning_open&&state.field_reminders?.needs_recording&&selected!=='evening';
+  const taskLabel=choosing&&!selected?'先选当前状态':waiting?(d?'当前暂无问卷':'暂无开放任务'):
+    remaining?'待完成 '+remaining+' 项':beforeSleep?'晨间已完成，睡前还有问卷':'当前任务已完成';
+  $('currentSummary').textContent=state.read_only?'只读':taskLabel;
   const [gpsTitle,gpsDetail,gpsState]=gpsText(state.gps),gpsOk=['live','backfilling'].includes(state.gps.status);
-  const taskLabel=waiting?'暂无开放任务':remaining?'本日待办 '+remaining:'本日记录完成';
   const missed=makeupHtml.length+historyHtml.length;
   $('eventStrip').innerHTML=state.read_only?'<span class="event-pill ok">实验已完成 · 只读</span>':
     '<span class="event-pill '+(remaining||waiting?'':'ok')+'">'+taskLabel+'</span>'+
@@ -215,9 +318,136 @@ function render(){
 }
   function questionTitle(q){return `<div class="q-title">${q.required?'<span class="required">*</span>':''}${q.source_number?`${q.source_number}. `:''}${esc(q.label)}</div>`}
   function renderOptions(q,type){return `<div class="options">${q.options.map(o=>`<label class="option"><input type="${type}" name="q_${esc(q.key)}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}</div>`}
-  function renderQuestion(q){const title=questionTitle(q);if(q.type==='scale'){const values=Array.from({length:q.max-q.min+1},(_,i)=>q.min+i);return `<div class="q">${title}<div class="scale-ends"><span>${esc(q.low||q.min)}</span><span>${esc(q.high||q.max)}</span></div><div class="scale-options">${values.map(value=>`<label class="scale-option"><input type="radio" name="q_${esc(q.key)}" value="${value}"><span>${value}</span></label>`).join('')}</div></div>`}if(q.type==='time')return `<div class="q">${title}<input data-answer="${esc(q.key)}" type="time"></div>`;if(q.type==='number')return `<div class="q">${title}<input data-answer="${esc(q.key)}" type="number" min="${q.min}" max="${q.max}" step="${q.step||1}" placeholder="${esc(q.unit||'')}"></div>`;if(q.type==='choice')return `<div class="q">${title}${renderOptions(q,'radio')}</div>`;if(q.type==='multichoice')return `<div class="q" data-multichoice="${esc(q.key)}">${title}${renderOptions(q,'checkbox')}</div>`;if(q.type==='matrix')return `<div class="q">${title}<div class="matrix">${q.rows.map(row=>`<div class="matrix-row"><div class="matrix-label">${esc(row.label)}</div><div class="matrix-options">${q.options.map(o=>`<label class="option"><input type="radio" name="q_${esc(q.key)}_${esc(row.key)}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}</div></div>`).join('')}</div></div>`;return `<div class="q">${title}<textarea data-answer="${esc(q.key)}" placeholder="${esc(q.placeholder||'')}"></textarea></div>`}
-  function openForm(taskId){const f=state.forms.find(x=>x.task_id===taskId);if(!f||f.completed)return;currentForm=f;$('home').classList.add('hidden');$('formView').classList.remove('hidden');$('formTitle').textContent=f.title;$('formDesc').textContent=f.description;$('formScope').innerHTML=`<div class="scope-dates"><div class="scope-date"><label>实验日</label><strong>${esc(f.experiment_date_local)} · Day ${f.study_day}</strong><small>问卷、Lighting、GPS 与 Daily QC 的统一归属日期</small></div><div class="scope-date"><label>当前日历日</label><strong>${esc(f.calendar_date_local)}</strong><small>以服务器实际接收日期为准</small></div></div><strong>${esc(f.time_scope.label)} · ${esc(f.time_scope.range)}</strong><span>${esc(f.time_scope.explanation)}</span>`;$('formError').textContent='';$('questions').innerHTML=f.questions.map(renderQuestion).join('');document.querySelectorAll('[data-multichoice]').forEach(group=>group.addEventListener('change',event=>{if(event.target.value==='none'&&event.target.checked)group.querySelectorAll('input:not([value=none])').forEach(x=>x.checked=false);if(event.target.value!=='none'&&event.target.checked){const none=group.querySelector('input[value=none]');if(none)none.checked=false}}));restoreDraft(f);scrollTo({top:0,behavior:'smooth'})}
-  function collectAnswers(){const answers={};for(const q of currentForm.questions){if(['number','time','text'].includes(q.type)){answers[q.key]=document.querySelector(`[data-answer="${q.key}"]`)?.value??''}else if(['choice','scale'].includes(q.type)){answers[q.key]=document.querySelector(`input[name="q_${q.key}"]:checked`)?.value??''}else if(q.type==='multichoice'){answers[q.key]=[...document.querySelectorAll(`input[name="q_${q.key}"]:checked`)].map(x=>x.value)}else if(q.type==='matrix'){answers[q.key]=Object.fromEntries(q.rows.map(row=>[row.key,document.querySelector(`input[name="q_${q.key}_${row.key}"]:checked`)?.value??'']))}}return answers}
+function renderQuestion(q){
+  const title=questionTitle(q);
+  let input='';
+  if(q.type==='scale'){
+    const values=Array.from({length:q.max-q.min+1},(_,i)=>q.min+i);
+    input='<div class="scale-ends"><span>'+esc(q.low||q.min)+'</span><span>'+esc(q.high||q.max)+'</span></div>'+
+      '<div class="scale-options">'+values.map(value=>'<label class="scale-option"><input type="radio" name="q_'+esc(q.key)+'" value="'+value+'"><span>'+value+'</span></label>').join('')+'</div>';
+  }else if(q.type==='time'||q.type==='number'){
+    input='<input data-answer="'+esc(q.key)+'" type="'+esc(q.type)+'"'+
+      (q.type==='number'?' min="'+esc(q.min)+'" max="'+esc(q.max)+'" step="'+esc(q.step||1)+'" placeholder="'+esc(q.unit||'')+'"':'')+'>';
+  }else if(q.type==='choice'||q.type==='multichoice'){
+    input=renderOptions(q,q.type==='choice'?'radio':'checkbox');
+  }else if(q.type==='matrix'){
+    input='<div class="matrix">'+q.rows.map(row=>'<div class="matrix-row"><div class="matrix-label">'+esc(row.label)+'</div><div class="matrix-options">'+renderOptions({...q,key:q.key+'_'+row.key},'radio')+'</div></div>').join('')+'</div>';
+  }else{
+    if(q.none_shortcut)input='<button type="button" class="q-shortcut" data-none="'+esc(q.key)+'">没有</button>';
+    input+='<textarea data-answer="'+esc(q.key)+'" placeholder="'+esc(q.none_shortcut?'如有变化，请简述':q.placeholder||'')+'"></textarea>';
+  }
+  const heading=q.heading?'<h2 class="q-heading">'+esc(q.heading)+'</h2>':'';
+  const hint=q.hint?'<div class="q-hint">'+esc(q.hint)+'</div>':'';
+  const block=heading+'<div class="q" data-question="'+esc(q.key)+'">'+title+hint+input+'</div>';
+  if(q.key!=='alertness'||!q.moment)return block;
+  return '<div class="q-hint" id="momentNotice" role="status"></div>'+block+
+    '<div id="recorderHint" class="recorder-hint" role="status" hidden></div>'+
+    '<button type="button" class="q-shortcut" id="skipMoment">已错过此刻，只补填其余内容</button>';
+}
+
+function updateQuestionVisibility(task){
+  const field=key=>$('questions').querySelector('[data-question="'+key+'"]');
+  const showMoment=!task.recallOnly;
+  const missed=task.moment_available===false;
+  const notice=$('momentNotice'),skip=$('skipMoment');
+  if(notice&&skip){
+    skip.hidden=missed;
+    skip.textContent=showMoment?'已错过此刻，只补填其余内容':'仍在对应时段，返回即时作答';
+    notice.textContent=!showMoment?(task.key==='morning'?'已错过晨起即时记录，只需回忆这次睡眠。':'这次睡眠已经过去，无需追忆当时的困倦和次晨安排。'):
+      missed?'保留已记录的即时答案。请继续补填其他内容。':'';
+    for(const q of task.questions.filter(q=>q.moment)){
+      const group=field(q.key);
+      group.hidden=!showMoment||(missed&&!task.savedMoments?.[q.key]);
+      if(missed)group.querySelectorAll('input').forEach(el=>el.disabled=true);
+    }
+  }
+  const period=field('wear_periods');
+  if(period){
+    const active=[...document.querySelectorAll('input[name="q_wear_events"]:checked')].some(t=>!['none','uncertain'].includes(t.value));
+    period.hidden=!active;
+    if(!active)period.querySelectorAll('input').forEach(x=>x.checked=false);
+  }
+  $('questions').querySelectorAll('[data-none]').forEach(button=>{
+    const input=field(button.dataset.none).querySelector('textarea');
+    button.setAttribute('aria-pressed',String(input.value==='无'));
+  });
+}
+function openForm(taskId){
+  const task=state.forms.find(x=>x.task_id===taskId);
+  if(!task||state.read_only||state.status!=='running'||task.completed||syncing||currentForm||currentLighting||currentDiary)return;
+  const f=currentForm={...task};
+  const draft=drafts.get(taskId);
+  const available=task.moment_available!==false&&!(phase()==='morning'&&task.key==='evening');
+  if(task.version==='formal_v2'&&task.key!=='s2'){
+    f.moment_available=available;
+    f.savedMoments=draft?.answers;
+    f.recallOnly=!!draft?.recallOnly||(!available&&!draft?.answers?.alertness&&!draft?.answers?.next_wake_constraint);
+    f.alertnessAt=draft?.alertnessAt||'';
+  }
+  $('home').classList.add('hidden');
+  $('formView').classList.remove('hidden');
+  $('formTitle').textContent=f.title;
+  $('formDesc').textContent=f.is_makeup||f.moment_available===false?'请按下方实验日期回忆。':f.description;
+  if(f.key==='morning'&&available&&state.field_reminders?.needs_recording===false){
+    $('formDesc').textContent='先记录此刻状态，今天无需开启新记录。';
+  }
+  $('formScope').innerHTML='<strong>'+esc(f.experiment_date_local)+' · Day '+esc(f.study_day)+' · '+esc(f.time_scope.range)+'</strong>';
+  $('formError').textContent='';
+  $('questions').innerHTML=f.questions.map(renderQuestion).join('');
+  restoreDraft(f);
+  updateQuestionVisibility(f);
+  if($('skipMoment'))$('skipMoment').onclick=()=>{
+    if(currentForm!==f||syncing||drafts.get(taskId)?.sentAt)return;
+    if(!f.recallOnly&&$('questions').querySelector('[name=q_alertness]:checked,[name=q_next_wake_constraint]:checked')
+        &&!window.confirm('这将清除已记录的即时状态和起床安排。确定已错过对应时段吗？'))return;
+    f.recallOnly=!f.recallOnly;
+    if(f.recallOnly){
+      f.alertnessAt='';
+      $('questions').querySelectorAll('[name=q_alertness],[name=q_next_wake_constraint]').forEach(el=>el.checked=false);
+    }
+    updateQuestionVisibility(f);
+    saveEdit();
+  };
+  $('questions').querySelectorAll('[data-none]').forEach(button=>button.onclick=()=>{
+    if(currentForm!==f||syncing||drafts.get(taskId)?.sentAt)return;
+    const area=button.closest('.q').querySelector('textarea');
+    if(area.value&&area.value!=='无'&&!window.confirm('改为没有会清除这条已填内容，继续吗？'))return;
+    area.value=area.value==='无'?'':'无';
+    updateQuestionVisibility(f);
+    saveEdit();
+  });
+  scrollTo({top:0,behavior:'smooth'});
+}
+function collectAnswers(){
+  const answers={};
+  for(const q of currentForm.questions){
+    if(q.moment&&currentForm.recallOnly)continue;
+    if(['number','time','text'].includes(q.type)){
+      answers[q.key]=document.querySelector('[data-answer="'+q.key+'"]')?.value??'';
+    }else if(['choice','scale'].includes(q.type)){
+      answers[q.key]=document.querySelector('input[name="q_'+q.key+'"]:checked')?.value??'';
+    }else if(q.type==='multichoice'){
+      answers[q.key]=[...document.querySelectorAll('input[name="q_'+q.key+'"]:checked')].map(x=>x.value);
+    }else if(q.type==='matrix'){
+      answers[q.key]=Object.fromEntries(q.rows.map(row=>[row.key,document.querySelector('input[name="q_'+q.key+'_'+row.key+'"]:checked')?.value??'']));
+    }
+  }
+  return answers;
+}
+function formEdited(event){
+  const task=currentForm,input=event.target;
+  if(!task||syncing||drafts.get(task.task_id)?.sentAt)return;
+  if(input.type==='checkbox'&&input.checked){
+    const q=task.questions.find(q=>'q_'+q.key===input.name);
+    const exclusive=q?.exclusive||[];
+    for(const other of document.getElementsByName(input.name)){
+      if(input!==other&&(exclusive.includes(input.value)||exclusive.includes(other.value)))other.checked=false;
+    }
+  }
+  if(input.name==='q_alertness'&&task.version==='formal_v2'&&input.checked)task.alertnessAt=new Date().toISOString();
+  updateQuestionVisibility(task);
+  saveEdit();
+}
 // Store only questionnaire drafts and explicit submit attempts. A different
 // portal link cannot decrypt a prior link's records, even on the same phone.
 const portalBase='/api/v1/portal/'+encodeURIComponent(token);
@@ -347,14 +577,30 @@ async function storeDraft(draft){
 
 function makeDraft(task,sentAt=''){
   return {owner:state.participant_id,taskId:task.task_id,key:task.key,day:task.date_local,
-    version:task.version,answers:collectAnswers(),sentAt,expires:Date.now()+draftTTL};
+    version:task.version,answers:collectAnswers(),sentAt,expires:Date.now()+draftTTL,
+    alertnessAt:task.alertnessAt||'',recallOnly:!!task.recallOnly};
 }
 
 async function saveEdit(){
   if(!currentForm||syncing)return;
   const task=currentForm;
-  await storeDraft(makeDraft(task));
-  if(currentForm===task)$('formDraftNotice').textContent=storageWarning||'本机已加密暂存 48 小时，尚未提交。';
+  const draft=makeDraft(task);
+  await storeDraft(draft);
+  if(currentForm!==task||syncing)return;
+  $('formDraftNotice').textContent=storageWarning||'本机已加密暂存 48 小时，尚未提交。';
+  if(drafts.get(task.task_id)===draft)showRecorderHint(task,draft);
+}
+
+function showRecorderHint(task,draft){
+  const hint=$('recorderHint');
+  if(!hint)return;
+  hint.hidden=task.key!=='morning'||task.moment_available===false||!draft.answers.alertness||!!draft.sentAt;
+  if(hint.hidden)return;
+  hint.textContent=storageWarning||!storageKey?
+    '当前无法确认草稿已安全保存。请先完成晨间问卷再切换应用。':
+    state.field_reminders?.needs_recording===false?
+      '即时答案已暂存。最后一次晨起只保存原件，不再开录。':
+      '即时答案已暂存。请切换到厂商应用，保存昨天的完整原件，再开启今天的记录并断开蓝牙。回来继续填余下内容。已开录请勿重启。';
 }
 
 function restoreDraft(task){
@@ -387,9 +633,10 @@ function restoreDraft(task){
     }
   }
   $('formDraftNotice').textContent=draft.sentAt?'上次提交仍待确认，重试将使用原实验日与原答案。':(draft.error||'已恢复本机草稿，请核对后提交。');
+  showRecorderHint(task,draft);
   if(draft.sentAt){
     $('submitBtn').textContent='重试同步';
-    $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=true);
+    $('questions').querySelectorAll('input,textarea,button').forEach(el=>el.disabled=true);
   }
 }
 
@@ -407,7 +654,9 @@ async function sendDraft(draft){
   try{
     const response=await api(portalBase+'/questionnaires/'+encodeURIComponent(draft.key),{
       method:'POST',signal:AbortSignal.timeout?.(15000),
-      body:JSON.stringify({answers:draft.answers,date_local:draft.day,form_version:draft.version,client_submitted_at_utc:draft.sentAt}),
+      body:JSON.stringify({answers:draft.answers,date_local:draft.day,form_version:draft.version,client_submitted_at_utc:draft.sentAt,
+        ...(draft.alertnessAt?{alertness_at_utc:draft.alertnessAt}:{}),
+        ...(draft.recallOnly?{recall_only:true}:{})}),
     });
     if(!response?.ok)throw new Error('提交结果尚未确认');
     received=true;
@@ -432,7 +681,8 @@ async function sendDraft(draft){
       await storeDraft({...draft,sentAt:'',error:e.message});
       if(currentForm?.task_id===draft.taskId){
         $('formError').textContent=e.message;
-        $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+        $('questions').querySelectorAll('input,textarea,button').forEach(el=>el.disabled=false);
+        updateQuestionVisibility(currentForm);
       }else $('submissionNotice').textContent='问卷未入库，请核对本机草稿。'+e.message;
     }else if(!received&&e.status===404){
       $('submissionNotice').textContent='入口或任务已变更，无法确认提交，请联系主试。';
@@ -451,25 +701,44 @@ async function submitForm(){
     return;
   }
   const draft=previous?.sentAt&&taskMatches(previous,task)?previous:makeDraft(task,new Date().toISOString());
+  if(!previous?.sentAt){
+    $('questions').querySelectorAll('[aria-invalid=true]').forEach(el=>el.removeAttribute('aria-invalid'));
+    for(const q of task.questions){
+      if(!q.required||(q.moment&&task.recallOnly))continue;
+      const answer=draft.answers[q.key];
+      if(answer==null||(typeof answer==='string'&&!answer.trim())||(Array.isArray(answer)&&!answer.length)){
+        $('formError').textContent='请完成「'+q.label+'」后再提交。';
+        const group=$('questions').querySelector('[data-question="'+q.key+'"]');
+        group?.setAttribute('aria-invalid','true');
+        group?.scrollIntoView({block:'center'});
+        group?.querySelector('input,textarea')?.focus({preventScroll:true});
+        return;
+      }
+    }
+  }
   syncing=true;
   $('submitBtn').disabled=true;
   $('backBtn').disabled=true;
   $('formError').textContent='';
   $('submissionNotice').textContent='';
-  $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=true);
+  $('questions').querySelectorAll('input,textarea,button').forEach(el=>el.disabled=true);
   try{
     if(await storeDraft(draft)===false){
       $('formError').textContent=storageWarning;
-      $('questions').querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+      $('questions').querySelectorAll('input,textarea,button').forEach(el=>el.disabled=false);
+      updateQuestionVisibility(task);
       return;
     }
     const received=await sendDraft(draft);
     if(received||hasReceipt(state,draft.taskId)||drafts.get(draft.taskId)?.sentAt){
+      if(received||hasReceipt(state,draft.taskId)||(storageKey&&!storageWarning&&savedCiphertext.has(draft.taskId)))formHandled(draft);
+      if(received&&task.key==='evening'&&!task.is_makeup&&state.field_reminders?.choose_phase&&
+         state.forms?.some(t=>!t.is_makeup&&t.task_id===task.task_id&&t.completed)){
+        phaseChoice={key:'evening',day:state.calendar_date_local};
+      }
       showHome();
       render();
-      if(received&&state.activity_diaries?.some(d=>d.available&&d.date_local===task.date_local)){
-        $('diaryPanel').scrollIntoView({block:'nearest'});
-      }
+      $('submissionNotice').scrollIntoView({block:'start'});
     }else{
       $('formError').scrollIntoView({behavior:'smooth',block:'center'});
     }
@@ -486,7 +755,68 @@ const diaryLabels={home:'在家',work:'室内工作或学习',indoor:'其他室�
 const diaryColors={home:'#7eaca3',work:'#477a9e',indoor:'#778593',vehicle:'#866caa',
   walk:'#cf8839',outdoor:'#e1ac4e',unknown:'#b7b8b7'};
 
+// Separate namespace: optional diaries never enter the form retry queue.
+const diaryDraftPrefix='lehue:activity:';
+const diaryStatusLabels={none:'全天没有',reported:'已记录',unknown:'记不清',unreported:'未报告'};
+const diaryDraftName=t=>storageKey&&storageScope?
+  diaryDraftPrefix+storageScope.slice(draftPrefix.length)+t.version+':'+t.date_local:'';
+const diaryRangeLabel=r=>diaryClock(r.start)+'–'+diaryClock(r.end);
+function cleanDiaryDrafts(){
+  try{
+    for(const name of Object.keys(localStorage).filter(k=>k.startsWith(diaryDraftPrefix))){
+      const item=JSON.parse(localStorage.getItem(name));
+      if(!item||!(item.expires>Date.now()))localStorage.removeItem(name);
+    }
+  }catch{} // If browser storage is unavailable, the page still works in memory.
+}
+async function restoreDiaryDraft(d){
+  if(!d.name){$('diaryDraftNotice').textContent=storageUnavailable;return}
+  try{
+    const item=JSON.parse(localStorage.getItem(d.name));
+    if(!item||!(item.expires>Date.now()))return;
+    const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:decodeBytes(item.iv),
+      additionalData:bytes(d.name)},storageKey,decodeBytes(item.data));
+    const copy=JSON.parse(new TextDecoder().decode(plain));
+    if(currentDiary!==d||copy.owner!==state.participant_id||copy.day!==d.task.date_local||
+       copy.version!==d.task.version||copy.expires<=Date.now())return;
+    d.saved=item.data;
+    d.data=copy.data;
+    d.started=copy.started;
+    diaryDirty=true;
+    $('diaryDraftNotice').textContent='已恢复本机草稿。'+(copy.mode!==d.task.mode?'本次按次晨补记，请重新核对。':'请核对后提交。');
+  }catch{
+    if(currentDiary===d)$('diaryDraftNotice').textContent='本机草稿暂时无法读取，请重新核对。';
+  }
+}
+async function saveDiaryDraft(){
+  const d=currentDiary;
+  if(!d.name)return;
+  const revision=++d.revision;
+  try{
+    const iv=crypto.getRandomValues(new Uint8Array(12)),expires=Date.now()+draftTTL;
+    const copy={owner:state.participant_id,day:d.task.date_local,version:d.task.version,mode:d.task.mode,
+      expires,started:d.started,data:d.data};
+    const data=encodeBytes(await crypto.subtle.encrypt(
+      {name:'AES-GCM',iv,additionalData:bytes(d.name)},storageKey,bytes(JSON.stringify(copy))));
+    if(revision!==d.revision||d.task.completed)return;
+    const stored=JSON.parse(localStorage.getItem(d.name));
+    if(stored?.expires>Date.now()&&stored.data!==d.saved){
+      if(currentDiary===d)$('diaryDraftNotice').textContent='另一页有不同的日记草稿。本页暂存已停止，请核对后提交。';
+      return;
+    }
+    localStorage.setItem(d.name,JSON.stringify({expires,iv:encodeBytes(iv),data}));
+    d.saved=data;
+    if(currentDiary===d)$('diaryDraftNotice').textContent='已保存的时段和选择暂存本机，请在填写窗口内提交。';
+  }catch{if(currentDiary===d)$('diaryDraftNotice').textContent=storageUnavailable}
+}
+function clearDiaryDraft(d){
+  d.revision++;
+  try{
+    if(d.name&&d.saved&&JSON.parse(localStorage.getItem(d.name))?.data===d.saved)localStorage.removeItem(d.name);
+  }catch{}
+}
 function renderDiaryTasks(){
+  cleanDiaryDrafts();
   const tasks=(state.activity_diaries||[]).filter(t=>t.available||t.completed);
   $('diaryPanel').classList.toggle('hidden',!tasks.length);
   const box=$('diaryTasks');
@@ -512,11 +842,13 @@ function renderDiaryTasks(){
 function diaryClock(m){
   return (m>=1440?'次日 ':'')+String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
 }
-function openDiary(dateLocal){
+async function openDiary(dateLocal){
   const t=state.activity_diaries?.find(x=>x.date_local===dateLocal&&x.available&&!x.completed);
   if(!t||currentDiary||diaryBusy)return;
-  currentDiary={task:t, started:new Date().toISOString(), undo:[], edit:null,
-    data:{is_workday:t.is_workday,template_date:'',segments:[],short_outings:[],outings_status:'unreported'}};
+  const d=currentDiary={task:t, started:new Date().toISOString(), undo:[], edit:null,
+    name:diaryDraftName(t),revision:0,rides:[],
+    data:{is_workday:t.is_workday,template_date:'',segments:[],short_outings:[],
+      outdoor_status:'unreported',vehicle_status:'unreported'}};
   diaryDirty=false;
   $('home').classList.add('hidden');
   $('diaryView').classList.remove('hidden');
@@ -524,7 +856,13 @@ function openDiary(dateLocal){
   $('diaryTitle').textContent=t.mode==='morning'?'昨天在哪儿活动？':'睡前活动日记';
   $('diaryHint').textContent=(t.mode==='evening'&&t.date_local<state.calendar_date_local?
     '如果已经起床，请返回先填晨间问卷，再补记昨天的活动。':'')+
-    '从这天起床到睡前，优先记户外和乘车。跨过午夜时，结束时间选“次日”。';
+    '从起床到睡前，优先记户外和乘车。居家、工作等可在「其他场景」补充。';
+  $('diaryDraftNotice').textContent='';
+  $('diaryBody').hidden=true;
+  await restoreDiaryDraft(d);
+  if(currentDiary!==d)return;
+  $('diaryBody').hidden=false;
+  $('diaryStatus').open=false;
   $('diaryPreview').open=false;
   $('diaryError').textContent='';
   renderDiary();
@@ -532,21 +870,34 @@ function openDiary(dateLocal){
 }
 function requestDiaryBack(){
   if(diaryBusy)return;
-  if(diaryDirty && !(window.lehueCanLeave?window.lehueCanLeave():confirm('这次活动日记还没有提交，确定放弃并返回吗？')))return;
+  if(diaryDirty && !(window.lehueCanLeave?window.lehueCanLeave():confirm('日记还未提交，确定先返回吗？')))return;
   showHome();
   refreshHome();
+}
+function skipDiary(){
+  if(diaryBusy||!currentDiary)return;
+  if(diaryDirty&&!confirm('跳过会清除本页日记草稿，确认跳过吗？'))return;
+  clearDiaryDraft(currentDiary);
+  $('submissionNotice').textContent='已跳过选填日记，仍可在填写窗口内回来记录。';
+  showHome();
+  scrollTo(0,0);
 }
 function diaryChange(part){
   const d=currentDiary;
   d.undo.push(d.data);
-  if(part.segments && !part.template_date && d.data.outings_status==='none' &&
-      d.data.segments.some(r=>['walk','outdoor'].includes(r.activity)) &&
-      !part.segments.some(r=>['walk','outdoor'].includes(r.activity)))part.outings_status='unreported';
-  d.data={...d.data,...part};
+  const data=d.data={...d.data,...part};
+  const outdoor=data.short_outings.length||data.segments.some(r=>['walk','outdoor'].includes(r.activity));
+  const ride=data.segments.some(r=>r.activity==='vehicle');
+  for(const [key,present] of [['outdoor_status',outdoor],['vehicle_status',ride]]){
+    if(present)data[key]='reported';
+    else if(data[key]==='reported')data[key]='unreported';
+  }
+  if(ride||!data.is_workday||data.vehicle_status!=='unreported')d.rides=[];
   d.edit=null;
   diaryDirty=true;
   $('diaryError').textContent='';
   renderDiary();
+  saveDiaryDraft();
 }
 function diaryRow(box,time,label,edit,remove){
   const row=document.createElement('div'),main=document.createElement('button'),del=document.createElement('button');
@@ -560,35 +911,46 @@ function diaryRow(box,time,label,edit,remove){
   box.append(row);
 }
 function renderDiary(){
-  const {task,data,undo,edit}=currentDiary;
+  const {task,data,undo,edit,rides}=currentDiary;
   const ranges=data.segments,extra=data.short_outings;
-  $('diaryTemplate').hidden=!task.template||!!data.template_date;
+  const outdoor=data.outdoor_status==='reported',vehicle=data.vehicle_status==='reported';
+  $('diaryQuick').hidden=$('diaryTools').hidden=!!edit;
+  $('diaryTimeline').hidden=!ranges.length;
+  $('diaryNeither').hidden=outdoor||vehicle;
+  $('diaryNeither').setAttribute('aria-pressed',String(data.outdoor_status==='none'&&data.vehicle_status==='none'));
+  $('diaryStatus').hidden=outdoor&&vehicle;
+  $('diaryStatusTitle').textContent=outdoor?'乘车没有或记不清？':vehicle?'户外没有或记不清？':'没有或记不清？可分别标记';
+  for(const [id,key] of [['diaryOutdoorStatus','outdoor_status'],['diaryVehicleStatus','vehicle_status']]){
+    $(id).hidden=data[key]==='reported';
+    $(id).querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(data[key]===b.dataset.status)));
+  }
+  $('diaryTemplate').hidden=!task.template||!!data.template_date||!data.is_workday||!!rides.length;
   if(task.template)$('diaryTemplate').textContent='沿用上个工作日 · '+task.template.date_local;
-  $('diarySource').textContent=data.template_date?'已沿用 '+data.template_date+'。点时段可改，请核对短时外出。':'';
+  $('diarySource').textContent=data.template_date?'已沿用 '+data.template_date+' 的时段。户外活动请单独记录。':'';
+  $('diaryRides').hidden=!rides.length||!!edit;
+  if(rides.length&&!edit){
+    $('diaryRideTimes').textContent=task.template.date_local+'　'+rides.map(diaryRangeLabel).join('、');
+    $('diaryRideEarlier').disabled=rides.some(r=>r.start<60);
+    $('diaryRideLater').disabled=rides.some(r=>r.end>2100);
+  }
   $('diaryDayType').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(!!+b.dataset.workday===data.is_workday)));
   $('diaryUndo').disabled=!undo.length;
   $('diaryRanges').replaceChildren();
-  ranges.forEach((r,i)=>diaryRow($('diaryRanges'),diaryClock(r.start)+'–'+diaryClock(r.end),diaryLabels[r.activity],
+  ranges.forEach((r,i)=>diaryRow($('diaryRanges'),diaryRangeLabel(r),diaryLabels[r.activity],
     ()=>diaryEditor(false,i),()=>diaryChange({segments:ranges.filter((_,j)=>i!==j)})));
   $('diaryOutings').replaceChildren();
   extra.forEach((r,i)=>diaryRow($('diaryOutings'),diaryClock(r.hour*60)+' 这一小时','约 '+r.minutes+' 分钟',
     ()=>diaryEditor(true,i),()=>{
       const remaining=extra.filter((_,j)=>j!==i);
-      diaryChange({short_outings:remaining,outings_status:remaining.length?'added':'unreported'});
+      diaryChange({short_outings:remaining});
     }));
-  $('diaryExtraStatus').hidden=!!extra.length;
-  $('diaryExtraStatus').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(data.outings_status===b.dataset.outings)));
-  const hasOutdoor=ranges.some(r=>['walk','outdoor'].includes(r.activity))||extra.length;
-  $('diaryOutdoorQuestion').textContent=hasOutdoor?'还有未记的短时户外活动吗？':'这一天有没有去过户外？';
-  $('diaryExtraStatus').firstElementChild.textContent=hasOutdoor?'没有其他外出':'全天没去户外';
   $('diaryEditor').hidden=!edit;
   $('diaryFinish').hidden=!!edit;
-  for(const id of ['diaryTemplate','diaryAdd','diaryUndo','diaryRanges','diaryDayType']){
-    const el=$(id);
-    if(id==='diaryUndo')el.disabled=!!edit||!undo.length;
-    else if(el.tagName==='BUTTON')el.disabled=!!edit;
-    else el.querySelectorAll('button').forEach(b=>b.disabled=!!edit);
+  for(const id of ['diaryRanges','diaryOutings','diaryDayType']){
+    $(id).querySelectorAll('button').forEach(b=>b.disabled=!!edit);
   }
+  $('diarySubmitBtn').disabled=!ranges.length&&!extra.length&&
+    data.outdoor_status==='unreported'&&data.vehicle_status==='unreported';
   renderDiaryPreview(ranges,extra);
 }
 function renderDiaryPreview(ranges,extra){
@@ -609,7 +971,7 @@ function renderDiaryPreview(ranges,extra){
   }
   const preview=$('diaryHours');
   preview.replaceChildren();
-  let outdoor=0;
+  let outdoor=0,vehicle=0;
   for(let h=0;h<Math.ceil(end/60);h++){
     const minutes=Object.fromEntries(Object.keys(diaryLabels).map(k=>[k,0]));
     for(const s of ranges){
@@ -635,6 +997,7 @@ function renderDiaryPreview(ranges,extra){
       minutes.outdoor+=short.minutes;
     }
     outdoor+=minutes.walk+minutes.outdoor;
+    vehicle+=minutes.vehicle;
     const items=Object.keys(minutes).filter(k=>minutes[k]).map(k=>diaryLabels[k]+' '+minutes[k]+' 分');
     if(!items.length)continue;
     if(short)items.push('其中短时外出约 '+short.minutes+' 分');
@@ -642,42 +1005,47 @@ function renderDiaryPreview(ranges,extra){
     line.textContent=diaryClock(h*60)+'　'+items.join(' · ');
     preview.append(line);
   }
-  $('diarySummary').textContent=!ranges.length&&!extra.length?'可只添加记得的时段，空白不会当作在家。':
-    ranges.length+' 段 · 短时外出 '+extra.length+' 次 · 已记户外约 '+outdoor+' 分钟';
+  const data=currentDiary.data;
+  const summary=(value,status)=>status==='reported'?'约 '+value+' 分钟':diaryStatusLabels[status];
+  $('diarySummary').textContent='户外 · '+summary(outdoor,data.outdoor_status)+'　乘车 · '+summary(vehicle,data.vehicle_status);
   $('diaryPreview').hidden=!preview.childElementCount;
 }
 function diaryOptions(id,first,last,step,value,label){
   const select=$(id);
   select.replaceChildren();
-  const choices=new Set([value]);
+  const choices=new Set(value===''?[]:[Number(value)]);
   for(let i=first;i<=last;i+=step)choices.add(i);
+  if(value==='')select.add(new Option('请选择',''));
   for(const i of [...choices].sort((a,b)=>a-b))select.add(new Option(label(i),i));
   select.value=String(value);
 }
 function diaryTimes(start,end,fine){
   const step=fine?15:60;
   diaryOptions('diaryStart',0,2160-step,step,start,diaryClock);
-  diaryOptions('diaryEnd',start+step,2160,step,end,diaryClock);
+  diaryOptions('diaryEnd',Number(start)+step,2160,step,end,diaryClock);
 }
-function diaryEditor(short,index=-1){
+function diaryEditor(short,index=-1,activity=''){
   const d=currentDiary, ranges=d.data.segments;
   const item=(short?d.data.short_outings:ranges)[index];
-  d.edit={short,index,activity:item?.activity||'',fine:!!(item?.start%60||item?.end%60)};
+  d.edit={short,index,activity:item?.activity||activity,fine:!!(item?.start%60||item?.end%60)};
   $('diaryError').textContent='';
-  $('diaryEditorTitle').textContent=short?'短时外出':index<0?'添加活动时段':'调整活动时段';
+  $('diaryEditorTitle').textContent=short?'短时外出':index>=0?'调整活动时段':activity==='vehicle'?'乘车时段':activity==='outdoor'?'户外时段':'添加其他场景';
   $('diaryTimes').hidden=$('diaryCategories').hidden=short;
-  $('diaryExtraTimes').hidden=!short;
-  $('diaryEditHint').textContent=short?'只需大致时间。同一小时合并填写，不要重复计算已经记过的户外时段。':'新增时段会替换重叠的部分，其他时段保留。';
+  $('diaryExtraTimes').hidden=$('diaryQuickMinutes').hidden=!short;
+  $('diaryEditHint').textContent=short?'同一小时合并填写，已记户外不重复计算。':
+    (activity==='vehicle'?'包括地铁、公交和汽车。':'')+'过午夜选“次日”。新增时段仅替换重叠部分。';
   if(short){
-    diaryOptions('diaryHour',0,35,1,item?.hour??12,i=>diaryClock(i*60)+' 起');
-    diaryOptions('diaryMinutes',5,60,5,item?.minutes??15,i=>'约 '+i+' 分钟');
+    diaryOptions('diaryHour',0,35,1,item?.hour??'',i=>diaryClock(i*60)+' 起');
+    diaryOptions('diaryMinutes',5,60,5,item?.minutes??'',i=>'约 '+i+' 分钟');
+    markShortMinutes();
   }else{
-    const start=item?.start??(ranges.length&&ranges[ranges.length-1].end<2160?ranges[ranges.length-1].end:420);
-    d.edit.fine=!!(d.edit.fine||start%60);
-    diaryTimes(start,item?.end??Math.min(2160,start+60),d.edit.fine);
+    diaryTimes(item?.start??'',item?.end??'',d.edit.fine);
     const categories=$('diaryCategories');categories.replaceChildren();
     for(const [key,label] of Object.entries(diaryLabels)){
-      const b=document.createElement('button');b.textContent=label;b.dataset.activity=key;
+      if(activity==='vehicle'||activity==='outdoor'&&!['walk','outdoor'].includes(key))continue;
+      const b=document.createElement('button');
+      b.textContent=activity==='outdoor'&&key==='outdoor'?'户外（未细分）':label;
+      b.dataset.activity=key;
       b.setAttribute('aria-pressed',String(d.edit.activity===key));
       b.onclick=()=>{
         d.edit.activity=key;diaryDirty=true;
@@ -687,7 +1055,7 @@ function diaryEditor(short,index=-1){
     }
     const fine=document.createElement('button');
     fine.textContent='细调至 15 分钟';fine.disabled=d.edit.fine;
-    fine.onclick=()=>{d.edit.fine=true;diaryTimes(+$('diaryStart').value,+$('diaryEnd').value,true);fine.disabled=true};
+    fine.onclick=()=>{d.edit.fine=true;diaryTimes($('diaryStart').value,$('diaryEnd').value,true);fine.disabled=true};
     categories.append(fine);
   }
   renderDiary();
@@ -697,38 +1065,37 @@ function saveDiaryRange(){
   const {data,edit}=currentDiary;
   if(!edit)return;
   let segments=data.segments,short_outings=data.short_outings;
-  const fail=message=>{$('diaryError').textContent=message};
+  const fail=message=>{$('diaryError').textContent=message;$('diaryError').scrollIntoView({block:'nearest'})};
   if(edit.short){
+    if(!$('diaryHour').value||!$('diaryMinutes').value)return fail('请选择外出的小时和大致时长。');
     const hour=+$('diaryHour').value,minutes=+$('diaryMinutes').value;
     short_outings=short_outings.filter((_,i)=>i!==edit.index);
     if(short_outings.some(x=>x.hour===hour))return fail('该小时已有短时外出，请点原记录合并时长。');
     short_outings=[...short_outings,{hour,minutes}].sort((a,b)=>a.hour-b.hour);
   }else{
+    if(!$('diaryStart').value||!$('diaryEnd').value)return fail('请选择开始和结束时间。');
     const start=+$('diaryStart').value,end=+$('diaryEnd').value,activity=edit.activity;
     if(!activity)return fail('请选择一个活动类别。');
     if(start>=end)return fail('请核对起止时间，跨过午夜请选次日。');
-    const next=[{start,end,activity}];
-    segments.forEach((r,i)=>{
-      if(i===edit.index)return;
-      if(r.end<=start||r.start>=end){next.push(r);return}
-      if(r.start<start)next.push({...r,end:start});
-      if(r.end>end)next.push({...r,start:end});
-    });
-    segments=next.sort((a,b)=>a.start-b.start);
+    segments=insertDiaryRanges(segments.filter((_,i)=>i!==edit.index),[{start,end,activity}]);
   }
   for(const {hour,minutes} of short_outings){
     const other=segments.filter(x=>['walk','outdoor'].includes(x.activity)).reduce((sum,x)=>
       sum+Math.max(0,Math.min(x.end,(hour+1)*60)-Math.max(x.start,hour*60)),0);
     if(other+minutes>60)return fail('该小时的户外记录超过 60 分钟，请核对是否重复。');
   }
-  diaryChange({segments,short_outings,outings_status:short_outings.length?'added':data.outings_status});
+  diaryChange({segments,short_outings});
 }
 async function submitDiary(){
   if(!currentDiary||diaryBusy||currentDiary.edit)return;
-  const {task,data,started}=currentDiary;
-  if(!data.segments.length&&!data.short_outings.length&&data.outings_status!=='none'){
-    $('diaryError').textContent='请至少记一段，或确认全天没去户外。也可直接返回跳过。';return;
+  const d=currentDiary,{task,data,started}=d;
+  if(!data.segments.length&&!data.short_outings.length&&
+     data.outdoor_status==='unreported'&&data.vehicle_status==='unreported'){
+    $('diaryError').textContent='请记一段，标记没有或记不清，也可直接跳过。';return;
   }
+  if(d.rides.length&&!confirm('上次乘车时段还未确认，将不会计入本次日记。继续提交吗？'))return;
+  const outings_status=data.short_outings.length?'added':
+    ['none','unknown'].includes(data.outdoor_status)?data.outdoor_status:'unreported';
   diaryBusy=true;
   $('diaryError').textContent='';
   const fields=[...$('diaryView').querySelectorAll('button:not(:disabled),select:not(:disabled)')];
@@ -736,10 +1103,11 @@ async function submitDiary(){
   $('diarySubmitBtn').textContent='正在提交…';
   try{
     const receipt=await api(portalBase+'/activity-diary',{method:'POST',signal:AbortSignal.timeout?.(15000),
-      body:JSON.stringify({...data,date_local:task.date_local,version:task.version,mode:task.mode,confirmed:true,
+      body:JSON.stringify({...data,outings_status,date_local:task.date_local,version:task.version,mode:task.mode,confirmed:true,
         client_started_at_utc:started,client_submitted_at_utc:new Date().toISOString()})});
     if(!receipt?.ok||receipt.date_local!==task.date_local)throw Error('日记回执不完整，请重新核对。');
     task.available=false;task.completed=true;task.template=null;
+    clearDiaryDraft(d);
     $('submissionNotice').textContent=task.date_local+' 活动日记已保存，无需重复提交。';
     showHome();render();scrollTo(0,0);
   }catch(e){
@@ -751,28 +1119,85 @@ async function submitDiary(){
   }
 }
 $('diaryBackBtn').onclick=requestDiaryBack;
+$('diarySkip').onclick=skipDiary;
+$('diaryOutdoor').onclick=()=>diaryEditor(false,-1,'outdoor');
+$('diaryVehicle').onclick=()=>diaryEditor(false,-1,'vehicle');
+$('diaryNeither').onclick=()=>{
+  const {data}=currentDiary;
+  const status=data.outdoor_status==='none'&&data.vehicle_status==='none'?'unreported':'none';
+  diaryChange({outdoor_status:status,vehicle_status:status});
+};
+for(const [id,key] of [['diaryOutdoorStatus','outdoor_status'],['diaryVehicleStatus','vehicle_status']]){
+  $(id).querySelectorAll('button').forEach(b=>b.onclick=()=>{
+    const status=b.dataset.status;
+    diaryChange({[key]:currentDiary.data[key]===status?'unreported':status});
+  });
+}
+
+// Today's edits always win. Fill gaps only when reusing routine indoor blocks.
+function insertDiaryRanges(existing,extra){
+  let result=[...existing];
+  for(const range of extra){
+    const next=[range];
+    for(const r of result){
+      if(r.end<=range.start||r.start>=range.end){next.push(r);continue}
+      if(r.start<range.start)next.push({...r,end:range.start});
+      if(r.end>range.end)next.push({...r,start:range.end});
+    }
+    result=next;
+  }
+  return result.sort((a,b)=>a.start-b.start);
+}
 $('diaryTemplate').onclick=()=>{
-  const template=currentDiary.task.template;
-  if(!template)return;
-  diaryChange({template_date:template.date_local,segments:template.segments,
-    short_outings:template.short_outings,outings_status:template.outings_status});
+  const d=currentDiary,template=d.task.template;
+  if(!template||!d.data.is_workday)return;
+  const regular=template.segments.filter(r=>['home','work','indoor'].includes(r.activity));
+  d.rides=d.data.vehicle_status==='unreported'?(template.vehicle_suggestions||[]):[];
+  if(regular.length)diaryChange({template_date:template.date_local,segments:insertDiaryRanges(regular,d.data.segments)});
+  else if(d.rides.length)renderDiary();
+  else $('diarySource').textContent='没有其他可沿用的时段，请直接填写。';
+};
+function shiftDiaryRides(offset){
+  const d=currentDiary;
+  if(d.rides.some(r=>r.start+offset<0||r.end+offset>2160))return;
+  d.rides=d.rides.map(r=>({...r,start:r.start+offset,end:r.end+offset}));
+  renderDiary();
+}
+$('diaryRideEarlier').onclick=()=>shiftDiaryRides(-60);
+$('diaryRideLater').onclick=()=>shiftDiaryRides(60);
+$('diaryRideDismiss').onclick=()=>{currentDiary.rides=[];renderDiary()};
+$('diaryRideAccept').onclick=()=>{
+  const d=currentDiary;
+  if(!d.rides.length)return;
+  if(d.rides.some(r=>d.data.segments.some(s=>s.start<r.end&&s.end>r.start))&&
+      !confirm('乘车时段与已有时段重叠，确定将重叠部分改为乘车吗？'))return;
+  diaryChange({template_date:d.task.template.date_local,segments:insertDiaryRanges(d.data.segments,d.rides)});
 };
 $('diaryDayType').querySelectorAll('button').forEach(b=>b.onclick=()=>diaryChange({is_workday:!!+b.dataset.workday}));
-$('diaryExtraStatus').querySelectorAll('button').forEach(b=>b.onclick=()=>diaryChange({outings_status:b.dataset.outings}));
+function markShortMinutes(){
+  $('diaryQuickMinutes').querySelectorAll('button').forEach(b=>
+    b.setAttribute('aria-pressed',String(b.dataset.minutes===$('diaryMinutes').value)));
+}
+$('diaryMinutes').onchange=markShortMinutes;
+$('diaryQuickMinutes').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  $('diaryMinutes').value=b.dataset.minutes;diaryDirty=true;markShortMinutes();
+});
 $('diaryAdd').onclick=()=>diaryEditor(false);
 $('diaryShort').onclick=()=>diaryEditor(true);
 $('diaryCancel').onclick=()=>{currentDiary.edit=null;$('diaryError').textContent='';renderDiary()};
 $('diaryUndo').onclick=()=>{
   if(!currentDiary.undo.length)return;
   currentDiary.data=currentDiary.undo.pop();
-  diaryDirty=!!currentDiary.undo.length;
+  currentDiary.rides=[];
+  diaryDirty=!!currentDiary.undo.length||!!currentDiary.saved;
   $('diaryError').textContent='';renderDiary();
+  saveDiaryDraft();
 };
 $('diaryEditor').onchange=()=>{diaryDirty=true};
 $('diaryStart').onchange=()=>{
   const start=+$('diaryStart').value,end=+$('diaryEnd').value;
   const step=currentDiary.edit.fine?15:60;
-  diaryOptions('diaryEnd',start+step,2160,step,end>start?end:Math.min(start+60,2160),diaryClock);
+  diaryOptions('diaryEnd',start+step,2160,step,end>start?end:'',diaryClock);
 };
 $('diarySaveRange').onclick=saveDiaryRange;
 $('diarySubmitBtn').onclick=submitDiary;
@@ -916,6 +1341,7 @@ async function refreshHome(){
     }
     $('retrySync').disabled=false;
     refreshing=false;
+    handlePendingReminder();
   }
 }
 
@@ -932,29 +1358,41 @@ async function boot(){
   }catch(e){
     $('loading').innerHTML='<div class="error"><strong>无法接入研究工作台</strong><br>'+esc(e.message)+'</div>';
   }finally{refreshing=false}
+  readyToOpen=!!state;
   if([...drafts.values()].some(x=>x.sentAt&&canSync(x)))await refreshHome();
+  handlePendingReminder();
 }
 
 function renderReminders(){
-  if(!$('fieldReminders')){
-    const box=document.createElement('div');box.id='fieldReminders';box.className='special';
-    box.innerHTML='<div class="special-title">现场提醒</div><div id="morningReminder" class="alert hidden"></div><div id="chargeReminder" class="alert hidden"></div><div id="fieldTips" class="portal-note"></div>';
-    $('studyEntry').closest('.more-grid').before(box);
+  const r=state.field_reminders||{},morning=r.morning_restart||{},charge=r.evening_charge||{};
+  const selected=phase(),choosing=!!r.choose_phase;
+  $('phasePicker').hidden=!choosing;
+  document.querySelectorAll('[data-phase]').forEach(b=>{
+    const key=b.dataset.phase;
+    b.setAttribute('aria-pressed',String(selected===key));
+    const due=state.forms?.some(t=>t.key===key&&!t.is_makeup&&!t.completed);
+    b.textContent=key==='morning'?(due?'已起床 · 晨间问卷':'已起床'):(due?'还没睡 · 睡前问卷':'还没睡');
+    b.onclick=()=>choosePhase(key);
+  });
+  const showMorning=choosing?selected==='morning':morning.show;
+  const showCharge=choosing?selected==='evening'&&state.forms.some(t=>t.key==='evening'&&!t.is_makeup&&t.completed):charge.show;
+  $('morningReminder').classList.toggle('hidden',!showMorning);
+  if(showMorning){
+    const prompt=morning.first_day?morning.text:!r.needs_recording?'最后一次晨起，保存并上传原件，不再开录。':
+      morning.completed?'若已开始今日记录，无需重复开录。':r.morning_open?'先记晨起困倦，再尽快开录。':'若尚未开录，保存前一天原件后再开始记录。';
+    const detail=morning.first_day?'首日不需要保存前一天的文件。':!r.needs_recording?'请核对末次晨间问卷和上传结果。':
+      '先保存昨天的原件，再开始今日记录并断开蓝牙。上传可稍后完成。';
+    $('morningReminder').innerHTML='<span class="alert-icon">早</span><span><strong>'+esc(prompt)+'</strong><span>'+detail+'</span></span>';
   }
-  const reminders=state.field_reminders||{},morning=reminders.morning_restart||{},charge=reminders.evening_charge||{};
-  $('morningReminder').classList.toggle('hidden',!morning.show);
-  const detail=morning.first_day?'首日没有前一天的文件，开始记录后请按教学要求佩戴。':
-    morning.completed?'晨间问卷已完成。若已开始今日记录，请继续佩戴。':'旧数据保存到手机后即可开始新记录，无需等待网络上传。';
-  if(morning.show)$('morningReminder').innerHTML='<span class="alert-icon">早</span><span><strong>'+esc(morning.text)+'</strong><span>'+detail+'</span></span>';
-  $('chargeReminder').classList.toggle('hidden',!charge.show);
-  if(charge.show)$('chargeReminder').innerHTML='<span class="alert-icon">充</span><span><strong>'+esc(charge.text)+'</strong><span>这是今天最后一个现场动作。</span></span>';
-  $('fieldTips').textContent=[reminders.wearing,reminders.raw_file].filter(Boolean).join(' · ');
-  $('fieldReminders').classList.toggle('hidden',!morning.show&&!charge.show&&!$('fieldTips').textContent);
+  $('chargeReminder').classList.toggle('hidden',!showCharge);
+  if(showCharge)$('chargeReminder').innerHTML='<span class="alert-icon">晚</span><span><strong>'+esc(charge.text)+'</strong><span>活动日记可选填，明早也可补记。</span></span>';
+  $('fieldTips').textContent=[r.wearing,r.raw_file].filter(Boolean).join(' ');
+  $('fieldReminders').classList.toggle('hidden',!choosing&&!showMorning&&!showCharge);
 }
 
-$('questions').addEventListener('input',saveEdit);
-$('questions').addEventListener('change',saveEdit);
-$('backBtn').addEventListener('click',()=>{showHome();showDraftStatus()});
+$('questions').addEventListener('input',formEdited);
+$('questions').addEventListener('change',formEdited);
+$('backBtn').addEventListener('click',()=>{showHome();render()});
 $('lightBackBtn').addEventListener('click',showHome);
 $('submitBtn').addEventListener('click',submitForm);
 $('retrySync').addEventListener('click',refreshHome);

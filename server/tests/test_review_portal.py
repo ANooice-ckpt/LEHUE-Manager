@@ -152,3 +152,99 @@ def test_scale_is_discrete_and_finite(invalid):
     from app.modules.questionnaire import get_form, validate_answers
     with pytest.raises(ValueError):
         validate_answers(get_form("morning"), {**MORNING, "sleep_quality": invalid})
+
+
+def test_v2_metadata_does_not_confuse_recall_or_offline_delivery(study, monkeypatch):
+    portal, dbmod, token, main = study
+    _clock(monkeypatch, portal, "2026-09-05T00:30")
+    with TestClient(main.app) as client:
+        url = f"/api/v1/portal/{token}/questionnaires/"
+        day = "2026-09-04"
+        response = client.post(url + "evening", json=dict(
+            form_version="formal_v2", answers=EVENING, date_local=day,
+            alertness_at_utc="2026-09-05T00:19:00+08:00", client_submitted_at_utc="2026-09-05T00:25:00+08:00",
+        ))
+        assert response.is_success, response.text
+        hints = portal.portal_state(token)["field_reminders"]
+        assert hints["choose_phase"] and hints["evening_charge"]["show"]
+        assert not hints["morning_restart"]["show"]
+        _clock(monkeypatch, portal, "2026-09-05T08:00")
+        recall = {k:v for k,v in MORNING.items() if k != "alertness"}
+        # The current task asks the instantaneous item unless explicitly missed.
+        assert client.post(url + "morning", json=dict(answers=recall, date_local=day)).status_code == 400
+        assert client.post(url + "morning", json=dict(answers=recall, date_local=day, recall_only=True)).is_success
+        assert not portal.portal_state(token)["field_reminders"]["choose_phase"]
+        _clock(monkeypatch, portal, "2026-09-06T16:00")
+        morning = next(x for x in portal.portal_state(token)["forms"] if x["key"] == "morning")
+        assert not morning["moment_available"] and morning["questions"][0]["recall_hidden"]
+        assert client.post(url + "morning", json=dict(answers=recall, date_local="2026-09-05")).is_success
+        offline = dict(form_version="formal_v2", answers=EVENING, date_local="2026-09-05",
+                       alertness_at_utc="2026-09-05T22:45:00+08:00", client_submitted_at_utc="2026-09-05T22:47:00+08:00")
+        assert client.post(url + "evening", json=offline).is_success
+        assert client.post(url + "evening", json=offline).json()["duplicate"]
+        assert client.post(url + "evening", json=dict(offline, date_local="2026-09-02")).is_success
+        assert client.post(url + "evening", json=dict(offline, date_local="2026-09-03",
+                                                      alertness_at_utc="2026-09-05T23:00:00+08:00")).is_success
+        assert client.post(url + "morning", json=dict(date_local="2026-09-01", answers=["bad"], recall_only=True)).status_code == 400
+    with dbmod.db() as conn:
+        rows = {(r["form_key"], r["date_local"]):dict(r) for r in conn.execute("SELECT * FROM questionnaire_responses")}
+        assert len(rows) == 6
+        assert rows["evening", day]["moment_status"] == "in_window"
+        assert rows["morning", day]["moment_status"] == "missed"
+        assert rows["morning", "2026-09-05"]["moment_status"] == "missed"
+        assert rows["evening", "2026-09-05"]["moment_status"] == "in_window"
+        assert rows["evening", "2026-09-05"]["alertness_at_utc"] == "2026-09-05T14:45:00Z"
+        assert rows["evening", "2026-09-02"]["moment_status"] == "late"
+        assert rows["evening", "2026-09-03"]["moment_status"] == "clock_conflict"
+
+
+def test_v2_after_waking_reminders_and_global_or_date_holds(study, monkeypatch):
+    portal, dbmod, token, _ = study
+    day = "2026-09-02"
+    _clock(monkeypatch, portal, "2026-09-03T08:00")
+    with dbmod.db() as conn:
+        for i, value in enumerate([day, ""]):
+            conn.execute("""INSERT INTO incidents(incident_uid,participant_id,date_local,hold_contact,
+                            created_at_utc,updated_at_utc) VALUES(?,'001',?,1,'now','now')""",(str(i), value))
+    portal.submit_questionnaire(token,"morning",MORNING,day)
+    state = portal.portal_state(token)
+    assert state["reminder_paused"] and state["reminder_paused_dates"] == [day]
+    with dbmod.db() as conn:
+        conn.execute("UPDATE incidents SET status='closed' WHERE date_local=''")
+    state = portal.portal_state(token)
+    assert not state["reminder_paused"] and state["reminder_paused_dates"] == [day]
+    prior = next(t for t in state["forms"] if t["task_id"] == "evening:"+day)
+    assert not prior["moment_available"]
+    assert [q["key"] for q in prior["questions"] if q.get("recall_hidden")] == ["alertness", "next_wake_constraint"]
+    portal.submit_questionnaire(token,"evening",{k:v for k,v in EVENING.items()
+                                                if k not in ("alertness","next_wake_constraint")}, day)
+
+
+def test_form_export_is_pi_only_and_filters_withdrawals(monkeypatch, tmp_path):
+    _, dbmod, _, security, _, main = _reload_stack(monkeypatch, str(tmp_path))
+    from app.modules.participant import service as portal
+    _subject(dbmod)
+    _clock(monkeypatch, portal, "2026-09-03T23:40")
+    token = portal.generate_portal_token("001")
+    portal.submit_questionnaire(token,"evening",EVENING,"2026-09-03")
+    portal.submit_questionnaire(token,"morning",MORNING,"2026-09-02",form_version="formal_v1")
+    password = "long-local-test-987"
+    for role in ("ra","pi"):
+        security.create_admin_user(role,password,role=role)
+    url = "/api/v1/web/questionnaires/export"
+    with TestClient(main.app) as client:
+        assert client.get(url).status_code == 401
+        assert client.post("/api/v1/web/login",json=dict(username="ra",password=password)).is_success
+        assert client.get(url).status_code == 403
+        assert client.post("/api/v1/web/login",json=dict(username="pi",password=password)).is_success
+        result = client.get(url)
+        assert result.is_success and result.headers['cache-control'] == 'no-store'
+        legacy, current = [json.loads(line) for line in result.content.splitlines()]
+        assert legacy["form_version"] == "formal_v1" and legacy["answers"] == MORNING
+        assert current["form_version"] == "formal_v2" and current["answers"]["wear_events"] == ["none"]
+        assert current["moment_status"] == "untimed" and current["wake_date_local"] == "2026-09-04"
+        with dbmod.db() as conn:
+            conn.execute("UPDATE study_subjects SET status='withdrawn'")
+        assert client.get(url).content == b""
+        with dbmod.db() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='questionnaire.export'").fetchone()[0] == 2

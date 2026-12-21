@@ -20,6 +20,19 @@ def form_target_date(form_key: str, local_now: datetime | None = None) -> date:
     return current.date()
 
 
+def moment_available(key: str, exposure_day: date, observed: datetime, *, woke=False) -> bool:
+    """A coarse survey window, not evidence that a person actually just woke up.
+
+    Use the uncapped target even after closeout. A cap pins the last task for
+    follow-up but should not keep instantaneous questions open indefinitely.
+    """
+    if key == "morning":
+        return observed.date() == exposure_day + timedelta(days=1) and observed.hour < 12
+    if key == "evening":
+        return not woke and form_target_date(key, observed) == exposure_day
+    return False
+
+
 def study_bounds(subject, *, fallback_end: date | None = None) -> tuple[date | None, date | None]:
     row = dict(subject)
     try:

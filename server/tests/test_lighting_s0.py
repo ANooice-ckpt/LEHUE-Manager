@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 
 def _reload(monkeypatch, td: str):
+    monkeypatch.setenv("DATA_ROOT", td)
     monkeypatch.setenv("DATA_DIR", td)
     monkeypatch.setenv("STUDY_TIMEZONE", "Asia/Shanghai")
     monkeypatch.setenv("QUESTIONNAIRE_EVENING_CUTOFF_HOUR", "0")
@@ -35,6 +36,13 @@ def _valid_light_csv() -> bytes:
     rows = ["Photopic Lux,Melanopic,Is Saturate"]
     rows.extend(f"{100 + i % 7},{80 + i % 5},No" for i in range(6480))
     return ("\n".join(rows) + "\n").encode()
+
+
+def _teaching_csv(day: str, interval: int = 10) -> bytes:
+    first = datetime.fromisoformat(day + "T08:00:00")
+    header = "Time,Photopic Lux,Melanopic,Is Saturate" + "".join(f",{n} nm" for n in range(400, 416))
+    rows = [f"{first + timedelta(seconds=s)},100,80,No" + ",0.001"*16 for s in (0, interval)]
+    return "\n".join([header, *rows]).encode()
 
 
 def _timed_light_csv(day: str, count: int = 2) -> bytes:
@@ -334,6 +342,6 @@ def test_current_recruitment_s0_maps_mechanism_and_operations(monkeypatch):
         assert "自然光是否充足" in row["s0_raw_json"]
 
         assert s0._mechanism_category("大于75%", "很多") == "固定位置主导 × 日光可达"
-        assert s0._mechanism_category("50%–75%", "较少") == "固定位置主导 × 日光受限"
+        assert s0._mechanism_category("50%–75%", "较少") == ""
         assert s0._mechanism_category("小于50%", "一般") == "非固定位置主导 × 日光可达"
-        assert s0._mechanism_category("不固定", "很少") == "非固定位置主导 × 日光受限"
+        assert s0._mechanism_category("不固定", "很少") == ""

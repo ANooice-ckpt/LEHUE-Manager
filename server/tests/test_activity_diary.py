@@ -111,7 +111,8 @@ def test_workday_template_is_per_participant_and_copy_does_not_overwrite(study, 
     task, = client.get(base).json()["activity_diaries"]
     template = task["template"]
     assert template["date_local"] == "2026-09-03" and template["segments"][0]["end"] == 500
-    assert template["short_outings"] == [{"hour": 12, "minutes": 15}]
+    assert template["short_outings"] == [] and template["outings_status"] == "unreported"
+    assert template["vehicle_suggestions"] == []
     url = base + "/activity-diary"
     for wrong in ("2026-09-02", "2026-09-04", "2026-09-05", day):
         assert client.post(url, json=_body(day, template_date=wrong)).status_code == 400
@@ -148,6 +149,89 @@ def test_invalid_and_revoked_requests_do_not_create_diaries(study, monkeypatch):
     assert client.post(url, json=_body(day)).status_code == 404
     with dbmod.db() as conn:
         assert not conn.execute("SELECT 1 FROM activity_diaries").fetchone()
+
+
+def test_v2_templates_separate_confirmable_rides_and_never_carry_outdoor(study, monkeypatch):
+    client, base, _, portal, _ = study
+    day = "2026-09-01"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    prev = _body(day, version="activity_v2", outdoor_status="reported", vehicle_status="reported")
+    prev["segments"].append(dict(start=1080, end=1110, activity="walk"))
+    url = base + "/activity-diary"
+    assert client.post(url, json=prev).status_code == 200
+    day = "2026-09-02"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    task, = client.get(base).json()["activity_diaries"]
+    assert task["version"] == "activity_v2"
+    assert task["template"] == dict(date_local=prev["date_local"], segments=prev["segments"][1:2],
+                                    short_outings=[], outings_status="unreported",
+                                    vehicle_suggestions=prev["segments"][:1])
+    blank = _body(day, version=task["version"], segments=[], short_outings=[], outings_status="none",
+                  vehicle_status="none", outdoor_status="none")
+    assert client.post(url, json=blank).is_success
+    assert client.post(url, json=blank).json()["duplicate"]
+    assert client.post(url, json=dict(blank, vehicle_status="unknown")).status_code == 400
+    day = "2026-09-03"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    assert client.get(base).json()["activity_diaries"][0]["template"] is None
+
+
+@pytest.mark.parametrize("vehicle,outdoor", [
+    ("none","none"), ("unknown","unknown"), ("unknown","unreported"),
+    ("unreported","none"), ("none","unreported"), ("reported","unknown"),
+    ("unreported","reported")
+])
+def test_v2_status_fields_and_missing_hours(study, monkeypatch, vehicle, outdoor):
+    client, base, dbmod, portal, _ = study
+    day = "2026-09-04"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    segments = [dict(start=540,end=600,activity="vehicle")] if vehicle=="reported" else []
+    outings = [dict(hour=12,minutes=10)] if outdoor=="reported" else []
+    body = _body(day, version="activity_v2", segments=segments, short_outings=outings,
+                 vehicle_status=vehicle, outdoor_status=outdoor,
+                 outings_status="added" if outings else outdoor)
+    path = base + "/activity-diary"
+    assert client.post(path, json=body).status_code == 200
+    with dbmod.db() as conn:
+        from app.modules.participant.diary import serialize
+        row = serialize(conn.execute("SELECT * FROM activity_diaries").fetchone())
+        assert (row["vehicle_status"], row["outdoor_status"]) == (vehicle, outdoor)
+        assert len(row["hours"]) == 24 and row["hours"][0]["unreported"] == 60
+        assert row["hours"][9]["vehicle"] == (60 if segments else 0)
+        assert row["hours"][12]["outdoor"] == (10 if outings else 0)
+
+
+def test_v2_reject_contradictory_and_empty_responses(study, monkeypatch):
+    client, base, _, portal, _ = study
+    day = "2026-09-04"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    body = _body(day, version="activity_v2", segments=[], short_outings=[], outings_status="unreported")
+    for change in [
+        {}, dict(vehicle_status="reported"), dict(outdoor_status="yes"),
+        dict(vehicle_status="unknown",segments=[dict(start=0,end=30,activity="vehicle")]),
+        dict(outdoor_status="none",segments=[dict(start=0,end=30,activity="walk")]),
+        dict(outdoor_status="unknown",short_outings=[dict(hour=10,minutes=10)],outings_status="added"),
+        dict(outdoor_status="none",outings_status="unknown"),
+    ]:
+        assert client.post(base + "/activity-diary", json=body | change).status_code == 400, change
+
+
+def test_cached_v1_page_receiving_new_task_preserves_its_explicit_outdoor_answer(study, monkeypatch):
+    client, base, dbmod, portal, _ = study
+    day = "2026-09-04"
+    _clock(monkeypatch, portal, day + "T22:00")
+    _form(client, base, day)
+    task, = client.get(base).json()["activity_diaries"]
+    body = _body(day, version=task["version"], segments=[], short_outings=[], outings_status="none")
+    assert client.post(base + "/activity-diary", json=body).is_success
+    with dbmod.db() as conn:
+        row = conn.execute("SELECT * FROM activity_diaries").fetchone()
+        assert (row["outdoor_status"], row["vehicle_status"]) == ("none", "unreported")
 
 
 @pytest.mark.parametrize("submit", [True, False])
