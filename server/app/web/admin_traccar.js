@@ -126,21 +126,15 @@
     title.textContent = 'Traccar 双平台配置';
     guide.appendChild(title);
 
-    const note = document.createElement('p');
-    note.textContent = '下面直接给出配置链接。电脑端没有 Traccar Client 时“本机打开”不会生效；可复制链接发送到对应手机打开。两端与 OwnTracks 共用当前被试和 GPS 密码。';
-    guide.appendChild(note);
-
     guide.appendChild(createPlatformRow('ios', 'iOS 配置链接'));
-    const iosHint = document.createElement('p');
-    iosHint.className = 'muted';
-    iosHint.textContent = 'iOS：High、distance 0、离线缓存、Stop detection 关闭；CoreLocation 的实际采样节奏由 iOS 调度，不保证严格 5 s。';
-    guide.appendChild(iosHint);
-
     guide.appendChild(createPlatformRow('android', 'Android 配置链接'));
-    const androidHint = document.createElement('p');
-    androidHint.className = 'muted';
-    androidHint.textContent = 'Android：High、distance 0、请求间隔 5 s、离线缓存、Wake lock、Stop detection 关闭。';
-    guide.appendChild(androidHint);
+
+    const settings = document.createElement('details');
+    settings.className = 'field-notes';
+    settings.innerHTML = `<summary>配置说明</summary>
+      <p>在装有 Traccar Client 的手机上打开链接。两端与 OwnTracks 共用当前被试的 GPS 密码。</p>
+      <p>均使用高精度、距离 0、离线缓存并关闭停止检测。iOS 由系统调度，间隔可能超过 5 秒。Android 请求间隔 5 秒，启用 Wake lock。</p>`;
+    guide.appendChild(settings);
 
     ownTracksGuide.insertAdjacentElement('afterend', guide);
     refreshTraccarLinks();

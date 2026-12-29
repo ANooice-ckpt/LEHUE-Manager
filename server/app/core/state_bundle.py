@@ -214,6 +214,14 @@ def _validate_target_compatibility(manifest: dict, main_database: Path) -> None:
         raise ValueError("Unsupported state bundle format")
     if _version_tuple(manifest.get("app_version")) > _version_tuple(settings.app_version):
         raise ValueError("State bundle was created by a newer LEHUE version; upgrade the target first")
+    source_zone = manifest.get("study_timezone")
+    if not isinstance(source_zone, str) or not source_zone.strip():
+        raise ValueError("State bundle is missing the study timezone. Verify the original study configuration.")
+    if source_zone != settings.study_timezone:
+        raise ValueError(
+            f"State bundle study timezone {source_zone} differs from target {settings.study_timezone}. "
+            "Verify STUDY_TIMEZONE before restoring. Exposure days cannot be converted automatically."
+        )
 
     with closing(sqlite3.connect(main_database)) as conn:
         rows = conn.execute(

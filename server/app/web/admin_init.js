@@ -6,7 +6,11 @@ $('addCandidateBtn').addEventListener('click',addCandidate);
 $('importS0Btn').addEventListener('click',importS0);
 $('runQcBtn').addEventListener('click',runDailyQc);
 $('saveDeviceBtn').addEventListener('click',saveDevice);
-$('dPack').addEventListener('change',()=>editDevice($('dPack').value.trim().toUpperCase()));
+$('incidentQuick').addEventListener('click',()=>openIncidentForm());
+$('reviewNav').addEventListener('click',e=>{
+  const btn=e.target.closest('[data-review]');
+  if(btn)showTab(btn.dataset.review);
+});
 $('addIncidentBtn').addEventListener('click',addIncident);
 $('promoteSubmit').addEventListener('click',promote);
 $('startSubmit').addEventListener('click',startSubject);
@@ -71,8 +75,6 @@ $('candidateRows').addEventListener('click', e => {
   if (button) recordCandidateContact(button.dataset.contact);
 });
 $('candidateStatus').insertBefore(new Option('需要行动','needs_action'),$('candidateStatus').firstChild);$('candidateStatus').value='needs_action';
-$('editReplaceDeviceBtn').addEventListener('click',()=>{const pid=selectedEditSubject;$('subjectEditDialog').close();openReplaceDevice(pid)});
-$('editCancelPreparationBtn').addEventListener('click',()=>{const pid=selectedEditSubject;$('subjectEditDialog').close();openCancelPreparation(pid)});
 $('endStudyType').addEventListener('change',updateEndStudyForm);
 $('endStudySubmit').addEventListener('click',submitEndStudy);
 initialize();

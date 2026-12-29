@@ -198,6 +198,43 @@ def test_v2_metadata_does_not_confuse_recall_or_offline_delivery(study, monkeypa
         assert rows["evening", "2026-09-03"]["moment_status"] == "clock_conflict"
 
 
+@pytest.mark.parametrize("saved", ["alertness", "next_wake_constraint"])
+def test_v2_partial_evening_draft_after_waking_before_morning_receipt(study, monkeypatch, saved):
+    portal, dbmod, token, main = study
+    day = "2026-09-02"
+    _clock(monkeypatch, portal, "2026-09-03T08:00")
+    url = f"/api/v1/portal/{token}/questionnaires/"
+    missing = "next_wake_constraint" if saved == "alertness" else "alertness"
+    answers = {k: v for k, v in EVENING.items() if k != missing}
+    observed = "2026-09-02T15:10:00Z" if saved == "alertness" else ""
+    body = dict(date_local=day, form_version="formal_v2", answers=answers,
+                alertness_at_utc=observed, client_submitted_at_utc="2026-09-03T00:00:00Z")
+    with TestClient(main.app) as client:
+        evening = url + "evening"
+        # Until the participant selects the morning phase, both bedtime items are required.
+        assert client.post(evening, json=body).status_code == 400
+        assert client.post(evening, json=dict(body, recall_only=True)).status_code == 400
+        resumed = dict(body, after_waking=True)
+        for change in ({"recall_only": True}, {"after_waking": "true"}, {"form_version": "formal_v1"},
+                       {"date_local": "", "client_submitted_at_utc": ""},
+                       {"answers": {**answers, saved: ""}, "alertness_at_utc": ""},
+                       {"answers": {**answers, "day_mood": ""}}):
+            assert client.post(evening, json={**resumed, **change}).status_code == 400
+        assert client.post(url + "morning", json=dict(resumed, answers=MORNING)).status_code == 400
+        first = client.post(evening, json=resumed)
+        assert first.is_success, first.text
+        _clock(monkeypatch, portal, "2026-09-03T22:00")
+        assert client.post(evening, json=dict(resumed, date_local="2026-09-03")).status_code == 400
+        retry = client.post(evening, json=resumed)
+        assert retry.json() == {**first.json(), "duplicate": True}
+    with dbmod.db() as conn:
+        row, = conn.execute("SELECT * FROM questionnaire_responses")
+        stored = json.loads(row["answers_json"])
+        assert stored[saved] == EVENING[saved] and stored[missing] == ""
+        assert row["alertness_at_utc"] == observed
+        assert row["moment_status"] == ("in_window" if observed else "missed")
+
+
 def test_v2_after_waking_reminders_and_global_or_date_holds(study, monkeypatch):
     portal, dbmod, token, _ = study
     day = "2026-09-02"

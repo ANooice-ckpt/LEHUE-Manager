@@ -82,7 +82,6 @@ CREATE TABLE IF NOT EXISTS study_subjects (
     participant_id TEXT PRIMARY KEY,
     candidate_uid TEXT,
     status TEXT NOT NULL DEFAULT 'scheduled',
-    batch_id TEXT NOT NULL DEFAULT '',
     expected_start TEXT NOT NULL DEFAULT '',
     expected_end TEXT NOT NULL DEFAULT '',
     start_date TEXT NOT NULL DEFAULT '',
@@ -341,6 +340,13 @@ def db():
 
 def _ensure_subject_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(study_subjects)")}
+    if "batch_id" in existing:
+        # The old revision trigger references both OLD.batch_id and NEW.batch_id.
+        # Drop it atomically with the column. _ensure_field_operations recreates it.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DROP TRIGGER IF EXISTS bump_study_subjects_revision")
+        conn.execute("ALTER TABLE study_subjects DROP COLUMN batch_id")
     for name, declaration in SUBJECT_COLUMNS.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE study_subjects ADD COLUMN {name} {declaration}")
@@ -501,7 +507,7 @@ def _ensure_field_operations(conn: sqlite3.Connection) -> None:
     # QC runs and GPS heartbeats must not invalidate an operator's open form.
     for table, key, fields in (
         ("study_subjects", "participant_id",
-         "status batch_id assigned_ra notes expected_start expected_end start_date end_date final_end "
+         "status assigned_ra notes expected_start expected_end start_date end_date final_end "
          "awaiting_final_morning pack_id preparation_started_at_utc logistics_status"),
         ("device_packs", "pack_id", "status current_participant_id light_serial ax3_serial notes"),
     ):

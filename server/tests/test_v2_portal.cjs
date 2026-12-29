@@ -140,6 +140,56 @@ const state={participant_id:'SYNTH',study_title:'试点',status:'running',mode:'
     await home();
     assert.equal(posts[2].answers.special_events,'无');
     assert.equal(posts[2].answers.location_or_schedule_change,'无');
+    // Before the morning receipt the server still offers both phases. Preserve the one
+    // immediate answer recorded at bedtime without requiring a guess for the other.
+    state.field_reminders.choose_phase=true;
+    state.field_reminders.morning_open=true;
+    for(const [saved,value,missing,date,wakeDay] of [
+      ['alertness','alert','next_wake_constraint','2026-09-03','2026-09-04'],
+      ['next_wake_constraint','yes','alertness','2026-09-04','2026-09-05'],
+    ]){
+      state.calendar_date_local=wakeDay;
+      state.forms=[task('morning',date),task('evening',date)];
+      await visit();
+      await home();
+      await page.click('[data-phase=evening]');
+      await press(saved,value);
+      await page.waitForFunction(()=>document.querySelector('#formDraftNotice').textContent.includes('已加密暂存'));
+      const stamp=await page.evaluate(()=>currentForm.alertnessAt);
+      await visit();
+      await home();
+      await page.click('[data-phase=morning]');
+      await page.click('#backBtn');
+      await page.click('#makeupTasks [data-form]');
+      const recorded=page.locator('[name=q_'+saved+']:checked');
+      assert(await recorded.isDisabled());
+      assert.equal(await recorded.inputValue(),value);
+      assert(await page.isHidden('[name=q_'+missing+']'));
+      await page.evaluate(()=>document.querySelectorAll('.scale-options').forEach(el=>el.querySelector('input[value="0"]').click()));
+      await press('nap_duration','none');
+      await press('wear_events','none');
+      offline=saved==='alertness';
+      const start=posts.length;
+      await page.click('#submitBtn');
+      await home();
+      if(offline){
+        assert.equal(posts.length,start);
+        offline=false;
+        await visit();
+        await page.waitForFunction(()=>document.querySelector('#retrySync').disabled===false&&
+          document.querySelector('#submissionNotice').textContent.includes('已保存'));
+      }else{
+        assert(await page.isVisible('#morningReminder'));
+      }
+      assert.equal(posts.length,start+1);
+      const sent=posts.at(-1);
+      assert.equal(sent.date_local,date);
+      assert.equal(sent.after_waking,true);
+      assert(!sent.recall_only);
+      assert.equal(sent.answers[saved],value);
+      assert.equal(sent.answers[missing],'');
+      assert.equal(sent.alertness_at_utc||'',stamp);
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS formal_v2 reminders, quick-save and recovery, exclusions, recall, offline retry, S2');
   }finally{await browser.close()}

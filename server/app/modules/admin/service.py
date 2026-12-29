@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.audit import audit, record_audit
 from app.core.operations import maintenance_status, monitored
 from app.modules.acquisition_qc import service as acquisition_qc
+from app.modules.questionnaire import s0_import
 from app.modules.device import service as devices
 from app.modules.device import checks as device_checks
 from app.modules.device.service import list_devices, list_device_assignments, upsert_device, update_device_flow
@@ -29,7 +30,7 @@ from app.modules.admin.incidents import (
     add_incident, contact_link, list_incidents, update_incident_status, update_incident_group,
 )
 from app.modules.admin.candidates import (
-    add_candidate, add_candidate_contact, import_s0_file, list_candidates, promote_candidate, update_candidate,
+    add_candidate, add_candidate_contact, import_s0_file, list_candidates, promote_candidate, reservation_end, update_candidate,
 )
 from app.modules.light import service as light_service
 
@@ -86,12 +87,24 @@ def dashboard() -> dict[str, Any]:
     from . import workbench
     now = workbench.clock()
     with identity_db() as conn:
+        conn.execute("BEGIN")
         candidates = conn.execute("SELECT COUNT(*) n FROM candidates WHERE in_latest_snapshot=1 OR linked_participant_id IS NOT NULL").fetchone()["n"]
+        # Match the candidate table's default filter without loading contact details.
+        actionable = sum(
+            not (s0_import.reference_only(row[0]) or s0_import.underage(row[1]))
+            for row in conn.execute("""SELECT c.willingness,c.age_group FROM candidates c
+                LEFT JOIN (SELECT candidate_uid,MAX(id) AS id FROM contact_logs GROUP BY candidate_uid) last
+                  ON last.candidate_uid=c.candidate_uid
+                LEFT JOIN contact_logs log ON log.id=last.id
+                WHERE c.in_latest_snapshot=1 AND COALESCE(c.linked_participant_id,'')=''
+                  AND COALESCE(log.outcome,'')<>'declined'""")
+        )
     with db() as conn:
         conn.execute("BEGIN")
         active = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status='running'").fetchone()["n"]
         scheduled = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status IN ('scheduled','ready')").fetchone()["n"]
         ready = conn.execute("SELECT COUNT(*) n FROM study_subjects WHERE status='ready'").fetchone()["n"]
+        completed = conn.execute("SELECT COUNT(*) FROM study_subjects WHERE status='completed'").fetchone()[0]
         open_incidents = conn.execute("SELECT COUNT(*) n FROM incidents WHERE status!='closed'").fetchone()["n"]
         available_packs = conn.execute("SELECT COUNT(*) n FROM device_packs WHERE status='available'").fetchone()["n"]
         gps_subjects = conn.execute("SELECT COUNT(*) n FROM participants p WHERE EXISTS (SELECT 1 FROM gps_usable_locations g WHERE g.participant_id=p.participant_id)").fetchone()["n"]
@@ -109,6 +122,8 @@ def dashboard() -> dict[str, Any]:
         "workbench": board,
         "metrics": {
             "candidates": candidates,
+            "actionable": actionable,
+            "completed": completed,
             "scheduled": scheduled,
             "ready": ready,
             "running": active,
@@ -177,12 +192,14 @@ def update_subject(participant_id: str, data: dict[str, Any], operator: str):
         current_end = row["end_date"] if actual_period else row["expected_end"]
         planned_start = str(data.get("planned_start", current_start) or "").strip()
         planned_end = str(data.get("planned_end", current_end) or "").strip()
+        if not actual_period and planned_start != current_start and "planned_end" not in data:
+            planned_end = reservation_end(planned_start, device_checks.planned_days(row))
         exposure_ended = bool(
             row["final_end"] or row["awaiting_final_morning"] or row["exposure_ended_at_utc"]
             or row["status"] in {"completed", "withdrawn"}
         )
         if exposure_ended and (planned_start != current_start or planned_end != current_end):
-            raise ValueError("曝光已结束，不能通过编辑日期延长或重新开始实验；仍可编辑备注、批次和负责人")
+            raise ValueError("曝光已结束，不能通过编辑日期延长或重新开始实验；仍可编辑备注和负责人")
         for label, value in (("开始", planned_start), ("结束", planned_end)):
             if not value:
                 continue
@@ -203,9 +220,8 @@ def update_subject(participant_id: str, data: dict[str, Any], operator: str):
         end_field = "end_date" if actual_period else "expected_end"
         now = now_iso()
         conn.execute(
-            f"UPDATE study_subjects SET batch_id=?,assigned_ra=?,notes=?,{start_field}=?,{end_field}=?,updated_at_utc=? WHERE participant_id=?",
+            f"UPDATE study_subjects SET assigned_ra=?,notes=?,{start_field}=?,{end_field}=?,updated_at_utc=? WHERE participant_id=?",
             (
-                str(data.get("batch_id", row["batch_id"]) or "").strip(),
                 str(data.get("assigned_ra", row["assigned_ra"]) or "").strip(),
                 str(data.get("notes", row["notes"]) or "").strip(),
                 planned_start,
@@ -214,10 +230,13 @@ def update_subject(participant_id: str, data: dict[str, Any], operator: str):
                 participant_id,
             ),
         )
-        if actual_period and not exposure_ended and row["pack_id"]:
+        if not exposure_ended and row["pack_id"] and planned_end != current_end:
+            # A prepared pack follows the reservation too. Never backdate a swap
+            # to the study start or change the due date of an earlier return.
             conn.execute(
-                "UPDATE device_packs SET issued_date=?,expected_return_date=?,updated_at_utc=? WHERE pack_id=? AND current_participant_id=?",
-                (planned_start, planned_end, now, row["pack_id"], participant_id),
+                """UPDATE device_packs SET expected_return_date=?,updated_at_utc=?
+                   WHERE pack_id=? AND current_participant_id=? AND status IN ('outbound','in_use')""",
+                (planned_end, now, row["pack_id"], participant_id),
             )
         record_audit(conn, operator, "subject.update", "participant", participant_id)
 
@@ -361,6 +380,12 @@ def prepare_subject(participant_id: str, data: dict[str, Any], operator: str, or
                 raise ValueError("device pack is not available")
             delivery_method = str(data.get("delivery_method") or "").strip()
             tracking_number = str(data.get("tracking_number") or "").strip()
+            if delivery_method in {"现场领取", "现场发放", "自取"}:
+                if tracking_number:
+                    raise ValueError("现场领取无需物流单号，请核对发放方式")
+                delivery_method = ""
+            if tracking_number and not delivery_method:
+                delivery_method = "快递"
             logistics_status = "outbound" if delivery_method else "in_use"
             conn.execute(
                 """UPDATE study_subjects SET pack_id=?, delivery_method=?, logistics_status=?,

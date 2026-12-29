@@ -1,0 +1,105 @@
+/* Candidate intake and assignment */
+#tab-candidates .intake-head, #tab-candidates .intake-tools, #recruitment > summary {
+  display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+}
+#tab-candidates .intake-head { margin-bottom:14px }
+#tab-candidates .intake-head h2 { margin:0; overflow-wrap:anywhere }
+#candidateCount, #candidateProfile .intake-head #candidateProfileTitle { margin-right:auto }
+#candidateCount, #candidatePagination { font-size:12px }
+#tab-candidates .intake-tools { margin-bottom:12px }
+#tab-candidates .intake-tools select { max-width:38% }
+#tab-candidates #candidateSearch { width:min(360px,100%); flex:1 1 200px; max-width:460px }
+#toggleCandidateFilters[aria-expanded=true], #toggleCandidateFilters:hover {
+  background:var(--brand-soft); color:var(--brand); border-color:var(--brand-border);
+}
+#candidateFilters:not([hidden]) {
+  display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));
+  background:var(--soft2); border-radius:10px; padding:12px; margin:0 0 12px;
+}
+#candidateFilters fieldset { margin:0; min-width:0; padding:0; border:0; font-size:12px }
+#candidateFilters legend { font-weight:650; margin-bottom:4px }
+#candidateFilters select { width:100%; margin-top:4px; padding:6px }
+#tab-candidates .intake-table { min-width:0; table-layout:fixed; font-variant-numeric:tabular-nums }
+#tab-candidates .intake-table th { font-size:12px }
+#tab-candidates .intake-table th:first-child { width:20% }
+#tab-candidates .intake-table th:nth-child(2) { width:24% }
+#tab-candidates .intake-table th:last-child { width:14% }
+#tab-candidates .intake-table td { white-space:normal; font-size:13px; overflow-wrap:anywhere; padding:12px 10px }
+#candidateRows tr:hover { background:var(--brand-faint) }
+#candidateRows small { display:block; font-size:12px; color:var(--muted); margin-top:2px }
+#candidateRows .intake-name {
+  padding:2px 0; color:var(--brand); font-weight:700; font-size:14px;
+  background:none; border:0; text-align:left; max-width:100%; overflow-wrap:anywhere;
+}
+#candidateRows .intake-name span { margin-left:6px; opacity:.75 }
+#candidateRows .intake-name:hover { text-decoration:underline }
+#candidateRows .intake-step { font-weight:600; font-size:12px; color:var(--muted) }
+#candidateRows .intake-step::before {
+  content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
+  vertical-align:middle; margin-right:6px; background:currentColor;
+}
+#candidateRows [data-step=follow], #candidateRows .intake-warn, #candidateFacts .intake-warn {
+  color:var(--warn,#975813);
+}
+#candidateRows [data-step=ready] { color:var(--brand) }
+#candidateRows [data-step=linked] { color:var(--info,#346199) }
+#candidateRows .btn { white-space:normal; min-height:32px }
+#candidateEmpty { text-align:center; padding:32px 14px }
+#candidateFacts h3 { font-size:13px; font-weight:650; margin:15px 0 6px }
+#candidateFacts dl {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 16px;
+  border-top:1px solid var(--line); margin:0; padding:10px 0 0;
+}
+#candidateFacts dt, #recruitment .muted, #recruitBrief { font-size:12px; color:var(--muted) }
+#candidateFacts dd { margin:1px 0 0; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+#tab-candidates dialog input, #tab-candidates dialog select, #candidateEditDialog input,
+#candidateEditDialog select, #candidateEditDialog textarea { width:100% }
+.intake-extras { margin:12px 0 }
+.intake-extras > summary, #recruitment summary { cursor:pointer; font-weight:600 }
+.intake-extras > summary { color:var(--brand); padding-block:5px }
+#tab-candidates dialog [role=alert], #candidateEditDialogError, #promoteDialogError, #candidateContactError {
+  color:var(--danger); overflow-wrap:anywhere;
+}
+#recruitment > summary { list-style:none; font-size:14px }
+#recruitment > summary::-webkit-details-marker { display:none }
+#recruitment > summary::after {
+  content:""; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+  width:6px; height:6px; transform:rotate(45deg); margin:-3px 4px 0 0;
+}
+#recruitment[open] > summary::after { transform:rotate(225deg); margin-top:4px }
+#recruitBrief { margin:0 auto 0 10px; font-weight:400; line-height:2 }
+#recruitBrief b { color:var(--text); font-size:14px; margin:0 16px 0 5px; font-variant-numeric:tabular-nums }
+#recruitResults .intake-totals {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px 16px;
+  margin-bottom:10px; padding:12px 14px; border-radius:10px; background:var(--soft2);
+}
+#recruitResults .intake-totals span { display:flex; justify-content:space-between; font-size:12px; align-items:center; color:var(--muted) }
+#recruitResults .intake-totals b { color:var(--text); font-size:15px; font-variant-numeric:tabular-nums }
+#recruitResults select { max-width:100% }
+@media (max-width:850px) {
+  #recruitment > summary strong { margin-right:auto }
+  #recruitBrief { order:1; width:100%; margin:0 }
+  #tab-candidates .intake-table, #candidateRows { display:block; width:auto }
+  #tab-candidates .intake-table thead { display:none }
+  #candidateRows tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 12px; padding:12px }
+  #candidateRows tr+tr { border-top:1px solid var(--line) }
+  #tab-candidates .intake-table td { border:0; padding:0; min-width:0 }
+  #candidateRows td:nth-child(1) { grid-column:1; grid-row:1 }
+  #candidateRows td:nth-child(2) { grid-column:1; grid-row:2 }
+  #candidateRows td:nth-child(3) { grid-column:2; grid-row:2 }
+  #candidateRows td:nth-child(4) { grid-column:1/-1; grid-row:3 }
+  #candidateRows td:nth-child(5) { grid-column:2; grid-row:1; text-align:right }
+  #candidateRows td:nth-child(4) small { display:inline; margin-left:8px }
+}
+@media (max-width:620px) {
+  #candidateFilters:not([hidden]) { grid-template-columns:1fr }
+  #tab-candidates .intake-head, #tab-candidates .intake-tools { gap:7px }
+  #tab-candidates #candidateSearch { order:-1; max-width:none; flex:1 0 100% }
+  #tab-candidates .intake-tools select { flex:1; max-width:none }
+  #tab-candidates .intake-head .btn { font-size:12px }
+  #candidateCount { order:1; flex:0 0 100% }
+  #candidateList .intake-head h2 { margin-right:auto }
+  #recruitBrief b { margin-right:9px }
+  #recruitResults .intake-totals { grid-template-columns:1fr 1fr; gap:8px 14px }
+  #candidateCreateDialog .dialog-grid, #candidateEditDialog .dialog-grid { grid-template-columns:1fr }
+}

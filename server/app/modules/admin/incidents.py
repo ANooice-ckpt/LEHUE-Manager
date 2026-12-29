@@ -31,7 +31,8 @@ def current_link(conn, participant_id: str, operator: str, day: str) -> str:
     if not subject or not subject[0] or (day and not subject["start_date"] <= day <= subject["last_day"]):
         return ""
     domain = config.settings.domain.strip().rstrip("/")
-    origin = f"https://{domain}" if domain not in {"", "localhost", "127.0.0.1"} else "http://127.0.0.1:8085"
+    origin = (f"https://{domain}" if domain not in {"", "localhost", "127.0.0.1"}
+              else f"http://127.0.0.1:{config.settings.local_http_port}")
     record_audit(conn, operator, "participant.contact_link.view", "participant", participant_id)
     return f"{origin}/p/{decrypt_credential(subject[0])}"
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import secrets
 import shutil
 import sqlite3
@@ -32,6 +33,7 @@ router.include_router(workbench.router)
 router.include_router(followups.router)
 WEB_ROOT = Path(__file__).resolve().parents[2] / "web"
 INDEX = WEB_ROOT / "index.html"
+ADMIN_STYLES = json.loads((WEB_ROOT / "admin_styles.json").read_text(encoding="utf-8"))
 LEAFLET_ROOT = WEB_ROOT / "vendor" / "leaflet-1.9.4"
 
 
@@ -58,7 +60,8 @@ def admin_page():
 
 @router.get("/admin/style.css")
 def admin_css():
-    return FileResponse(WEB_ROOT / "style.css", media_type="text/css")
+    css = "\n".join((WEB_ROOT / name).read_text(encoding="utf-8") for name in ADMIN_STYLES)
+    return Response(content=css, media_type="text/css")
 
 
 @router.get("/admin/vendor/leaflet.css")
@@ -123,7 +126,12 @@ def logout(response: Response, operator=Depends(require_operator), lehue_session
 
 @router.get("/api/v1/web/me")
 def me(operator=Depends(require_operator)):
-    return {"username":operator.username,"display_name":operator.display_name,"role":operator.role,"csrf_token":operator.csrf_token,"study_timezone":settings.study_timezone,"date_local":service.local_today()}
+    return {
+        "username": operator.username, "display_name": operator.display_name, "role": operator.role,
+        "csrf_token": operator.csrf_token, "study_timezone": settings.study_timezone,
+        "date_local": service.local_today(),
+        "local_demo": settings.runtime_env == "test" and (settings.data_dir.parent / ".lehue-local-demo").is_file(),
+    }
 
 
 @router.get("/api/v1/web/deployment-check")

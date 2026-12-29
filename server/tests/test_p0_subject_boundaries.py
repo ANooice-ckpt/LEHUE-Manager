@@ -9,6 +9,62 @@ import pytest
 from test_web_admin import _reload_stack
 
 
+def test_upgrade_drops_old_grouping_only_and_reinstates_revision(monkeypatch, tmp_path):
+    _, db, _, _, svc, _ = _reload_stack(monkeypatch, str(tmp_path))
+    uid = svc.add_candidate({"name": "Synthetic"}, "pi")
+    svc.promote_candidate(uid, {"participant_id": "003", "notes": "keep"}, "pi")
+    with db.db() as conn:
+        before = dict(conn.execute("SELECT * FROM study_subjects").fetchone())
+        assert "batch_id" not in before
+        conn.executescript("""
+            ALTER TABLE study_subjects ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+            UPDATE study_subjects SET batch_id='old';
+            DROP TRIGGER bump_study_subjects_revision;
+            CREATE TRIGGER bump_study_subjects_revision AFTER UPDATE OF batch_id ON study_subjects
+            WHEN OLD.batch_id IS NOT NEW.batch_id BEGIN
+                UPDATE study_subjects SET revision=revision+1 WHERE participant_id=NEW.participant_id;
+            END;
+            INSERT INTO questionnaire_responses(participant_id,date_local,form_key,answers_json,submitted_at_utc)
+            VALUES('003','2026-09-04','evening','{}','now');
+        """)
+    db.init_db()
+    db.init_db()
+    with db.db() as conn:
+        assert dict(conn.execute("SELECT * FROM study_subjects").fetchone()) == before
+        assert conn.execute("SELECT participant_id FROM questionnaire_responses").fetchone()[0] == "003"
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        conn.execute("UPDATE study_subjects SET notes='updated'")
+        assert conn.execute("SELECT revision FROM study_subjects").fetchone()[0] == before["revision"] + 1
+
+
+def test_automatic_ids_and_schedules_with_concurrent_operators(monkeypatch, tmp_path):
+    _, db, idb, _, svc, _ = _reload_stack(monkeypatch, str(tmp_path))
+    with db.db() as conn, idb.identity_db() as identity:
+        conn.execute("""INSERT INTO participants(participant_id,secret_salt,secret_hash,created_at_utc)
+                        VALUES('001','','','now')""")
+        conn.execute("""INSERT INTO study_subjects(participant_id,status,created_at_utc,updated_at_utc)
+                        VALUES('002','withdrawn','now','now')""")
+        identity.execute("""INSERT INTO candidates(candidate_uid,linked_participant_id,created_at_utc,updated_at_utc)
+                            VALUES('orphan','003','now','now')""")
+    uids = [svc.add_candidate({}, "pi") for _ in range(2)]
+    barrier = threading.Barrier(2)
+
+    def assign(uid):
+        barrier.wait(timeout=5)
+        return svc.promote_candidate(uid, {"auto_id": True, "expected_start": "2028-02-19"}, "alice")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(assign, uids)) == ["004", "005"]
+    with db.db() as conn:
+        assert [tuple(row) for row in conn.execute(
+            "SELECT assigned_ra,expected_end FROM study_subjects WHERE status='scheduled'"
+        )] == [("alice", "2028-03-03")] * 2
+    svc.update_subject("004", {"planned_end": "2028-02-25"}, "alice")
+    svc.update_subject("004", {"planned_start": "2028-12-30"}, "alice")
+    with db.db() as conn:
+        assert conn.execute("SELECT expected_end FROM study_subjects WHERE participant_id='004'").fetchone()[0] == "2029-01-05"
+
+
 def test_old_candidate_page_cannot_assign_a_second_participant(monkeypatch, tmp_path):
     _, dbmod, idb, _, svc, _ = _reload_stack(monkeypatch, str(tmp_path))
     uid = svc.add_candidate({"name": "Alice", "phone": "13800000001"}, "pi")
@@ -159,13 +215,13 @@ def test_ended_exposure_rejects_date_edits_but_allows_notes(monkeypatch, tmp_pat
 
     svc.update_subject("001", {
         "planned_start": "2026-09-01", "planned_end": "2026-09-14",
-        "notes": "collection arranged", "assigned_ra": "ra02", "batch_id": "autumn",
+        "notes": "collection arranged", "assigned_ra": "ra02",
     }, "pi")
     after = _facts(dbmod)
     for table in ("device_packs", "device_assignments", "participants"):
         assert after[table] == before[table]
     expected = before["study_subjects"][0] | {
-        "notes": "collection arranged", "assigned_ra": "ra02", "batch_id": "autumn",
+        "notes": "collection arranged", "assigned_ra": "ra02",
         "revision": before["study_subjects"][0]["revision"] + 1,
         "updated_at_utc": after["study_subjects"][0]["updated_at_utc"],
     }

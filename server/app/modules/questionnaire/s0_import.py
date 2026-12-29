@@ -230,7 +230,10 @@ def candidate_view(row: dict) -> dict:
     if _legacy_os_phone(row["phone"], row["phone_os"]):
         row["phone"] = ""
     row["underage"] = underage(row["age_group"])
-    row["reference_only"] = (reference_only(row["willingness"]) or row["underage"]) and not row["linked_participant_id"]
+    excluded = reference_only(row["willingness"]) or row["underage"]
+    declined = row.get("contact_outcome") == "declined" and not row["linked_participant_id"]
+    row["reference_only"] = declined or (excluded and not row["linked_participant_id"])
+    row["can_reconfirm"] = declined and not excluded and bool(row["in_latest_snapshot"])
     row["review_items"] = [] if row["reference_only"] or row["linked_participant_id"] else review_items(row)
     if row["reference_only"]:
         for field in ("name", "phone", "wechat", "notes", "contact_next_action"):

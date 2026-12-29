@@ -24,6 +24,24 @@ def migrate(conn):
     )""")
 
 
+# The survey and manual corrections share one effective status on reads and writes.
+# Only project the final day's preference. A manual decision (including "unknown")
+# or actual delivery remains authoritative.
+_REPORT_COLUMNS = """
+    COALESCE(r.status,
+        CASE WHEN json_valid(q.answers_json) THEN
+            CASE json_extract(q.answers_json, '$.report_preference')
+                WHEN 'yes' THEN 'requested' WHEN 'no' THEN 'declined' END
+        END, 'unknown') AS report_status,
+    COALESCE(r.revision,0) AS report_revision
+"""
+_REPORT_TABLES = """
+    FROM study_subjects s LEFT JOIN participant_report_status r USING(participant_id)
+    LEFT JOIN questionnaire_responses q ON q.participant_id=s.participant_id
+        AND s.final_end<>'' AND q.date_local=s.final_end AND q.form_key='s2'
+"""
+
+
 @router.post("/api/v1/web/recruitment/reports/{participant_id}")
 def update_report(participant_id: str, data: dict, operator=Depends(require_operator_write)):
     """A manual log only. Does not send messages or change study completion."""
@@ -33,19 +51,19 @@ def update_report(participant_id: str, data: dict, operator=Depends(require_oper
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            """SELECT s.status study_status,COALESCE(r.status,'unknown') report_status,COALESCE(r.revision,0) revision
-               FROM study_subjects s LEFT JOIN participant_report_status r USING(participant_id)
-               WHERE s.participant_id=?""", (participant_id,)
+            f"""SELECT s.status study_status, {_REPORT_COLUMNS}
+                {_REPORT_TABLES} WHERE s.participant_id=?""", (participant_id,)
         ).fetchone()
         if not row or row["study_status"] not in ("running", "completed"):
             raise HTTPException(409, "仅可为运行中或已结题的被试登记个人报告")
         if status == "delivered" and row["study_status"] != "completed":
             raise HTTPException(409, "结题后可登记已交付")
         if row["report_status"] == status:
-            return {"status": status, "revision": row["revision"]}
-        if row["revision"] != data["revision"]:
+            return {"status": status, "revision": row["report_revision"]}
+        if (row["report_revision"] != data["revision"]
+                or data.get("expected_status", row["report_status"]) != row["report_status"]):
             raise HTTPException(409, "报告状态已变更，请刷新后核对")
-        revision = row["revision"] + 1
+        revision = row["report_revision"] + 1
         conn.execute(
             """INSERT INTO participant_report_status(participant_id,status,revision,updated_at_utc)
                VALUES(?,?,?,?) ON CONFLICT(participant_id) DO UPDATE SET
@@ -109,11 +127,9 @@ def _read_cohort():
                LEFT JOIN intake.contact_logs l ON l.id=last.id"""
         )}
         subjects = [dict(r) for r in conn.execute(
-            """SELECT s.participant_id,s.candidate_uid,s.batch_id,s.status,s.logistics_status,
-                      s.start_date,s.formal_started_at_utc,s.phone_checked_at_utc,
-                      COALESCE(r.status,'unknown') report_status, COALESCE(r.revision,0) report_revision
-               FROM study_subjects s LEFT JOIN participant_report_status r USING(participant_id)
-               ORDER BY s.participant_id"""
+            f"""SELECT s.participant_id,s.candidate_uid,s.status,s.logistics_status,
+                       s.start_date,s.formal_started_at_utc,s.phone_checked_at_utc, {_REPORT_COLUMNS}
+                {_REPORT_TABLES} ORDER BY s.participant_id"""
         )]
     # Don't inflate headcounts by assigning ambiguous records or attaching unknown participants
     # to a guessed source. Existing conflict resolution remains manual.
@@ -146,24 +162,23 @@ def _source(row):
 
 
 @router.get("/api/v1/web/recruitment")
-def summary(source: str = "", batch: str = "", operator=Depends(require_operator)):
+def summary(source: str = "", operator=Depends(require_operator)):
     records, conflicts = _read_cohort()
-    sources, batches = set(), set()
+    sources = set()
     totals, enrolled, completed = Counter(), Counter(), Counter()
     reports = []
     for candidate, subject in records:
-        channel, group = _source(candidate), subject.get("batch_id", "")
+        channel = _source(candidate)
         sources.add(channel)
-        if group:
-            batches.add(group)
-        if (source and source != channel) or (batch and batch != group):
+        if source and source != channel:
             continue
         if candidate:
             totals["candidates"] += 1
             if candidate["imported"] and candidate["in_latest_snapshot"]:
                 totals["snapshot"] += 1
             minor = s0_import.underage(candidate["age_group"])
-            if not subject and (minor or s0_import.reference_only(candidate["willingness"])):
+            if not subject and (minor or s0_import.reference_only(candidate["willingness"]) or
+                                candidate["outcome"] == "declined"):
                 totals["reference"] += 1
             elif candidate["outcome"] != "declined":
                 if candidate["reachable"] and not subject:
@@ -191,7 +206,8 @@ def summary(source: str = "", batch: str = "", operator=Depends(require_operator
         _coverage(enrolled, candidate, subject["start_date"])
         report = subject["report_status"]
         reports.append({"id": subject["participant_id"], "status": report, "completed": state == "completed",
-                        "revision": subject["report_revision"]})
+                        "revision": subject["report_revision"],
+                        "from_s2": not subject["report_revision"] and report in ("requested", "declined")})
         if state == "completed":
             totals["completed"] += 1
             _coverage(completed, candidate, subject["start_date"])
@@ -200,4 +216,4 @@ def summary(source: str = "", batch: str = "", operator=Depends(require_operator
             if report == "delivered":
                 totals["delivered"] += 1
     return {"totals": totals, "enrolled": enrolled, "completed": completed,
-            "reports": reports, "conflicts": conflicts, "sources": sorted(sources), "batches": sorted(batches)}
+            "reports": reports, "conflicts": conflicts, "sources": sorted(sources)}

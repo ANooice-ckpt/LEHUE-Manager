@@ -58,8 +58,6 @@ def _check(conn, pid, day, now):
 def _message(conn, pid, day, exposure, kind, local):
     if not kind:
         return ""
-    if kind not in ("morning", "evening"):
-        raise HTTPException(400, "请核对待办时段")
     submitted = conn.execute("""SELECT 1 FROM questionnaire_responses
           WHERE participant_id=? AND date_local=? AND form_key=?""", (pid, day, kind)).fetchone()
     if submitted:
@@ -84,7 +82,12 @@ def get_state(pid, day, kind, operator, change=None):
         local = now.astimezone(ZoneInfo(config.settings.study_timezone))
         exposure = _check(conn, pid, day, local)
         last = recent(conn, pid, day)
-        message = _message(conn, pid, day, exposure, kind, local)
+        if kind not in ("", "morning", "evening"):
+            raise HTTPException(400, "请核对待办时段")
+        # A receipt can arrive between human contact and logging it. Recheck
+        # eligibility only when previewing or claiming, never issue text on a log.
+        recording = change is not None and change.get("status") in ("contacted", "waiting")
+        message = "" if recording else _message(conn, pid, day, exposure, kind, local)
         already = last and last["next_at_utc"] > _stamp(now)
         own_claim = already and last["operator"] == operator and last["status"] == "claimed"
         if change is not None:
@@ -97,6 +100,8 @@ def get_state(pid, day, kind, operator, change=None):
                 prior = conn.execute("SELECT previous_id FROM field_followups WHERE id=?", (current_version,)).fetchone()
                 if not (prior and prior[0] == version and last["operator"] == operator and last["status"] == status):
                     raise HTTPException(409, "该日已有新的跟进记录，请刷新并核对，避免重复联系。")
+            elif recording and not (last and last["operator"] == operator and last["status"] == "claimed"):
+                raise HTTPException(409, "请先认领当天跟进，再登记实际联系结果。")
             elif already and (not own_claim or status == "claimed"):
                 raise HTTPException(409, "已有人跟进，请等到下次复核时间。")
             else:

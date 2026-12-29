@@ -14,14 +14,14 @@ const read = name => fs.readFileSync(path.join(__dirname, '../app/web', name), '
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', r => r.abort());
     await page.setContent(read('index.html').replace(/<script[^>]*>.*?<\/script>|<link[^>]*>/gs, ''));
-    await page.addStyleTag({content:read('style.css')});
+    for (const css of JSON.parse(read('admin_styles.json'))) await page.addStyleTag({content:read(css)});
     for (const script of ['app.js','admin_subjects.js','admin_devices.js']) {
       await page.addScriptTag({content:read(script)});
     }
     await page.evaluate(() => {
       me = {date_local:'2026-09-03'};
       window.writes = [];
-      window.subject = {participant_id:'001',revision:2,status:'scheduled',
+      window.subject = {participant_id:'001',revision:2,status:'scheduled',s1_confirmed_at_utc:'stale',
         expected_start:'2026-09-01',expected_end:'2026-09-14'};
       window.pack = {pack_id:'D01',revision:4,status:'available',light_serial:'L1',ax3_serial:'A1'};
       subjectCache = [subject];
@@ -45,7 +45,8 @@ const read = name => fs.readFileSync(path.join(__dirname, '../app/web', name), '
       assert(overflow <= 1, id+' overflows the phone by '+overflow+'px');
     };
     await fits('#prepareDialog');
-    assert.equal(await page.locator('#prepDelivery').isDisabled(),true);
+    assert.equal(await page.locator('#prepDelivery').isVisible(),false);
+    assert.equal(await page.locator('#prepTracking').isVisible(),false);
     await page.click('#prepareSubmit');
     assert.equal((await written()).length,0);
     await page.check('#prepConsent');
@@ -58,19 +59,28 @@ const read = name => fs.readFileSync(path.join(__dirname, '../app/web', name), '
       openCancelPreparation('001');
     });
     assert.equal(await page.inputValue('#cancelPrepSent'),'in_hand');
-    assert.equal(await page.locator('#cancelPrepSent').isDisabled(),true);
+    assert.equal(await page.locator('#cancelPrepSent').isVisible(),false);
     await page.evaluate(() => {
       $('cancelPreparationDialog').close();
       return openPrepare('001');
     });
     assert.equal(await page.locator('#prepareSubmit').isDisabled(),true);
     await page.selectOption('#prepPack','D01');
+    assert.equal(await page.locator('#prepChecks').count(),0);
+    assert.equal(await page.locator('#prepDelivery').isVisible(),true);
+    assert.equal(await page.locator('#prepTracking').isVisible(),false);
+    await page.selectOption('#prepDelivery','快递');
+    await page.fill('#prepTracking','old');
+    await page.selectOption('#prepDelivery','');
     await page.click('#prepareSubmit');
     assert.equal((await written())[1].pack_revision,4);
+    assert.equal((await written())[1].tracking_number,'');
+    assert.equal((await written())[1].consent_confirmed,undefined);
     await page.evaluate(() => {
       Object.assign(subject,{status:'ready',pack_id:'D01',phone_only:0});
       openStart('001');
     });
+    assert.equal(await page.locator('#startChecks').count(),0);
     assert.equal(await page.inputValue('#sEnd'),'2026-09-16');
     await fits('#startDialog');
     assert.match(await page.innerText('#startDuration'),/14 天.*09-17/);

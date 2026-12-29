@@ -1,95 +1,266 @@
 // Date boundaries and task assignment are provided by the server's study schedule.
 function studyProgress(subject) {
-  if (subject.status !== 'running' || !subject.start_date || !subject.end_date) return '—';
+  const end = subject.final_end || subject.end_date;
+  if (subject.status !== 'running' || !subject.start_date || !end) return '—';
   const start = Date.parse(subject.start_date);
-  const days = Math.max(1, Math.round((Date.parse(subject.end_date) - start) / 86400000) + 1);
+  const days = Math.max(1, Math.round((Date.parse(end) - start) / 86400000) + 1);
   const elapsed = Math.min(days, Math.max(0, subject.study_day ?? Math.floor((Date.parse(me.date_local)-start)/86400000) + 1));
   const percent = Math.round(elapsed / days * 100);
   return `<div class="study-progress"><div class="study-progress-label">
-    <strong>${elapsed ? 'Day ' + elapsed : '待开始'}</strong><span>${elapsed} / ${days} 天</span></div>
+    <strong>${elapsed ? 'Day ' + elapsed : '待开始'}</strong><span>共 ${days} 天</span></div>
     <div class="study-progress-track" role="progressbar" aria-label="实验运行进度"
       aria-valuemin="0" aria-valuemax="${days}" aria-valuenow="${elapsed}">
       <span style="width:${percent}%"></span></div></div>`;
 }
 
-function subjectActions(row) {
-  const id = esc(row.participant_id);
-  const actions = [];
-  if (row.status === 'scheduled') {
-    if (row.phone_only) actions.push(`<button class="btn small primary" data-prepare="${id}">发放设备</button>`);
-    else actions.push(row.preparation_started_at_utc
-      ? `<button class="btn small" data-skip-preparation-test="${id}">跳过测试</button>`
-      : `<button class="btn small primary" data-prepare="${id}">准备测试</button>`);
-  } else if (row.status === 'ready') {
-    actions.push(`<button class="btn small primary" data-start="${id}" data-pack="${esc(row.pack_id)}">正式开始</button>`);
-  } else if (row.status === 'running') {
-    actions.push(`<button class="btn small ${row.awaiting_final_morning ? 'primary' : 'danger'}"
-      data-end-study="${id}">${row.awaiting_final_morning ? '完成结题' : '实验结束'}</button>`);
+const subjectPageSize = 25;
+let subjectPage = 0, subjectFilterKey = '', subjectExpanded = '', subjectTarget = '';
+let subjectLoadState = '';
+
+function subjectFilter(row, filter) {
+  switch (filter) {
+    case 'all': return true;
+    case 'preparing': return row.status === 'scheduled' && !!row.preparation_started_at_utc;
+    case 'collecting': return row.status === 'running' && !row.awaiting_final_morning;
+    case 'closing': return row.status === 'running' && !!row.awaiting_final_morning;
+    case 'pending_return': return !!row.pending_return_packs?.length || row.logistics_status === 'returning';
+    case 'cancelled': return ['cancelled','canceled'].includes(row.status);
+    default: return row.status === filter;
   }
-  actions.push(`<button class="btn small" data-edit-subject="${id}">编辑</button>`);
-  if (row.status === 'running' || (row.preparation_started_at_utc && !['completed','withdrawn'].includes(row.status))) {
-    actions.push(`<button class="btn small" data-onboarding="${id}">配置卡</button>`);
-  }
-  actions.push(`<button class="btn small" data-gps-track="${id}">轨迹</button>`);
-  if (['running', 'completed'].includes(row.status)) {
-    actions.push(`<button class="btn small" data-timeline="${id}">采集矩阵</button>`);
-    actions.push(`<button class="btn small" data-activity-diary="${id}">活动日记</button>`);
-  }
-  return actions.join('');
 }
 
-function lightingStatus(row) {
-  if (row.phone_only && row.status === 'scheduled') return '待发放';
-  if (row.status !== 'running') {
-    if (!row.preparation_started_at_utc || ['completed','withdrawn'].includes(row.status)) return '—';
-    return row.lighting_test_uploaded ? '测试 ✓' : '测试待上传';
+function subjectStage(row) {
+  if (row.status === 'running') {
+    if (row.awaiting_final_morning) return '<span class="badge warn">收尾中</span>';
+    if (row.end_date && row.end_date <= me.date_local) return '<span class="badge warn">待结束曝光</span>';
+    return '<span class="badge ok">采集中</span>';
   }
-  if (!row.lighting_target_date) return '尚未到上传时间';
+  if (row.status === 'ready') return '<span class="badge info">待启动</span>';
+  if (row.status === 'completed') return '<span class="badge">已结题</span>';
+  if (row.status === 'scheduled' && row.preparation_started_at_utc)
+    return '<span class="badge info">' + (row.phone_only ? '手机预检' : '设备教学') + '</span>';
+  return badge(row.status);
+}
+
+function subjectTiming(row) {
+  const start = row.start_date || row.expected_start;
+  const end = row.final_end || row.end_date || row.expected_end;
+  const interval = start && end ? `${start} 至 ${start.slice(0,4)===end.slice(0,4)?end.slice(5):end}`
+    : start ? start + ' 起' : end ? end + ' 截止' : '日期待定';
+  const progress = row.status==='running' ? studyProgress(row) : '';
+  return `${progress}<span class="subject-sub">${esc(interval)}</span>`;
+}
+
+function subjectSignal(label, text, tone='') {
+  return `<span class="subject-signal ${tone}"><span>${esc(label)}</span>${esc(text)}</span>`;
+}
+
+function subjectSignals(row) {
+  if (row.status === 'withdrawn') return '已停收<span class="subject-sub">' + esc(fmtTime(row.withdrawn_at_utc)) + '</span>';
+  if (row.status === 'completed') return row.valid_days!=null ? '质检完整 ' + esc(row.valid_days) + ' 天' : '—';
+  if (row.status !== 'running') {
+    if (!['scheduled','ready'].includes(row.status)) return '—';
+    if (!row.preparation_started_at_utc) return row.status === 'scheduled' ? '待预检' : '—';
+    return subjectSignal('GPS',row.gps_test_received?'已收到':'未收到',row.gps_test_received?'ok':'')
+      + (row.phone_only ? subjectSignal('设备','待发放') :
+        subjectSignal('光谱',row.lighting_test_uploaded?'已通过':'待测试',row.lighting_test_uploaded?'ok':''));
+  }
+  const expected = row.questionnaire_today_expected || 0;
+  const received = row.questionnaire_today_completed || 0;
+  const forms = subjectSignal('问卷', expected ? received + '/' + expected : '未到期', expected && received===expected ? 'ok' : '');
   const light = row.lighting_current;
-  const status = light?.status === 'pending' ? '等待上传'
-    : light?.status === 'uploaded' ? '待核查'
-    : light?.uploaded ? `${badge(light.quality)} ${light.valid_pct ?? ''}%` : '未上传';
-  return `${status}<br><span class="muted">${esc(row.lighting_target_date)}</span>`;
+  const quality = {needs_review:'待核对',insufficient:'样本不足',unreadable:'无法解析'};
+  const lightState = !row.lighting_target_date ? ['未到期','']
+    : light?.status==='done' ? ['合格','ok']
+    : light?.status==='pending' ? ['待上传','warn']
+    : light?.status==='uploaded' ? ['待核查','warn']
+    : light?.uploaded ? [quality[light.quality] || '需复核','warn'] : ['未收','warn'];
+  return `<span class="subject-signal"><span>GPS</span>${gpsBadge(row.gps_status)}</span>`
+    + forms + subjectSignal('光谱', ...lightState);
+}
+
+function subjectAction(key, id, label, tone='') {
+  return `<button type="button" class="btn small ${tone}" data-${key}="${esc(id)}">${label}</button>`;
+}
+
+function subjectActions(row) {
+  const pid = row.participant_id;
+  let main = '';
+  if (row.status === 'scheduled') {
+    main = row.phone_only || !row.preparation_started_at_utc
+      ? subjectAction('prepare',pid,row.phone_only?'发放设备':'预检 / 发机','primary')
+      : subjectAction('onboarding',pid,'查看配置卡','primary');
+  } else if (row.status === 'ready') {
+    main = `<button class="btn small primary" data-start="${esc(pid)}" data-pack="${esc(row.pack_id)}">正式开始</button>`;
+  } else if (['running','completed'].includes(row.status)) {
+    main = subjectAction('timeline',pid,'采集矩阵','subject-matrix');
+    if (row.status==='running' && (row.awaiting_final_morning || (row.end_date && row.end_date <= me.date_local)))
+      main += subjectAction('end-study',pid,row.awaiting_final_morning?'完成结题':'结束曝光');
+  }
+  const expanded = subjectExpanded === pid;
+  return `${main}<button type="button" class="btn small subject-more" data-subject-more="${esc(pid)}"
+      aria-expanded="${expanded}" aria-label="${esc(pid)} ${expanded?'收起':'详情与处置'}">${expanded?'收起':'详情与处置'}</button>`;
+}
+
+function subjectCanReplace(row) {
+  if (row.phone_only || row.awaiting_final_morning || row.final_end || row.exposure_ended_at_utc) return false;
+  return row.status === 'running' || (row.preparation_started_at_utc && ['scheduled','ready'].includes(row.status));
+}
+
+function subjectOutstanding(row) {
+  if (!row.closeout) return [];
+  return [
+    ...(row.closeout.missing || []),
+    ...(row.closeout.pending_uploads || []).map(item => `${item.date_local} 光谱上传或检查未完成`)
+  ];
+}
+
+function subjectPanel(row) {
+  const pid = row.participant_id;
+  const running = row.status==='running';
+  const preparing = row.preparation_started_at_utc && ['scheduled','ready'].includes(row.status);
+  const actions = [subjectAction('edit-subject',pid,'编辑资料')];
+  if (running || (preparing && (row.phone_only || row.status==='ready'))) actions.push(subjectAction('onboarding',pid,'配置卡'));
+  actions.push(subjectAction('gps-track',pid,'GPS 轨迹'));
+  if (running || row.status==='completed') actions.push(subjectAction('activity-diary',pid,'活动日记'));
+  const field = [subjectAction('subject-incident',pid,'登记异常')];
+  if (running) field.push(subjectAction('subject-hold',pid,'暂停催补'));
+  if (subjectCanReplace(row)) field.push(subjectAction('subject-swap',pid,'更换设备'));
+  if (preparing) {
+    if (row.status==='scheduled' && !row.phone_only) field.push(subjectAction('skip-preparation-test',pid,'跳过测试'));
+    field.push(subjectAction('subject-cancel',pid,'取消准备'));
+  }
+  if (running && !row.awaiting_final_morning && (!row.end_date || row.end_date > me.date_local))
+    field.push(subjectAction('end-study',pid,'结束曝光'));
+  if (['scheduled','ready','running'].includes(row.status)) field.push(subjectAction('subject-withdraw',pid,'立即退出','danger'));
+  const checks = [];
+  if (preparing || running) {
+    if (!row.s1_confirmed_at_utc) checks.push('缺少 S1 核对记录');
+    if (row.portal_enabled === false) checks.push('请在配置卡生成被试入口');
+  }
+  const light = row.lighting_current;
+  const outstanding = subjectOutstanding(row);
+  const facts = [
+    ['联系', [row.phone, row.wechat && '微信 ' + row.wechat].filter(Boolean).join(' · ')],
+    ['GPS 回传', row.gps_last_received_at_utc && fmtTime(row.gps_last_received_at_utc)],
+    ['光谱', row.lighting_target_date && row.lighting_target_date + (light?.valid_pct!=null ? ' · 有效 ' + light.valid_pct + '%' : '')],
+  ].filter(([,value]) => value);
+  return `<tr data-subject-panel="${esc(pid)}"><td colspan="6">
+    <div class="subject-detail" role="region" aria-label="${esc(pid)} 详情与处置">
+      ${facts.length ? `<dl>${facts.map(([label,value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}
+      ${checks.length ? `<p class="subject-notes subject-alert">${checks.join(' · ')}</p>` : ''}
+      ${outstanding.length ? `<p class="subject-notes subject-alert">结题待办　${esc(outstanding.join('、'))}</p>` : ''}
+      ${light?.message && !['pending','uploaded'].includes(light.status) ? `<p class="subject-notes subject-alert">光谱　${esc(light.message)}</p>` : ''}
+      ${row.notes ? `<p class="subject-notes">备注　${esc(row.notes)}</p>` : ''}
+      <div class="subject-buttons"><strong>资料与采集</strong>${actions.join('')}</div>
+      <div class="subject-buttons"><strong>现场处置</strong>${field.join('')}</div>
+    </div>
+  </td></tr>`;
+}
+
+function subjectRow(row) {
+  const pid = row.participant_id;
+  const packs = (row.pending_return_packs || []).filter(id => row.logistics_status!=='returning' || id!==row.pack_id);
+  const returns = packs.length ? '待收回 ' + packs.join('、') : '';
+  const missing = subjectOutstanding(row).length;
+  const stageNote = row.closeout ? (missing ? '待核对 ' + missing + ' 项' : '结题任务齐全')
+    : row.valid_days!=null && row.status==='running' ? '质检完整 ' + row.valid_days + ' 天' : '';
+  return `<tr data-participant-id="${esc(pid)}" class="${pid===subjectExpanded?'subject-open':''}">
+    <td><strong class="subject-name"><span>${esc(pid)}</span> ${esc(row.name)}</strong>
+      <span class="subject-sub">${esc(row.assigned_ra||'待分配负责人')}</span></td>
+    <td>${subjectStage(row)}${stageNote ? `<span class="subject-sub${missing?' subject-alert':''}">${esc(stageNote)}</span>` : ''}</td>
+    <td data-label="进度">${subjectTiming(row)}</td>
+    <td data-label="设备包">${esc(row.pack_id || '未分配')} ${row.logistics_status ? badge(row.logistics_status) : ''}
+      ${returns?`<span class="subject-sub subject-alert">${esc(returns)}</span>`:''}</td>
+    <td data-label="当前采集"><div class="subject-signals">${subjectSignals(row)}</div></td>
+    <td><div class="subject-buttons">${subjectActions(row)}</div></td></tr>
+    ${pid===subjectExpanded?subjectPanel(row):''}`;
 }
 
 function renderSubjectRows() {
-  const query = $('subjectSearch').value.trim().toLowerCase();
-  const filter = $('subjectStatus').value;
-  const rows = subjectCache.filter(row =>
-    (!query || `${row.participant_id} ${row.name || ''}`.toLowerCase().includes(query)) &&
-    (filter === 'all' || filter === row.status));
-  $('subjectCount').textContent = `显示 ${rows.length} / 共 ${subjectCache.length}`;
-  $('subjectRows').innerHTML = rows.map(row => {
-    const hint = row.status === 'withdrawn' ? '已停收 · ' + esc(fmtTime(row.withdrawn_at_utc))
-      : row.awaiting_final_morning ? '等待最终晨间 / S2'
-      : row.phone_only ? (row.gps_test_received ? '预检已收到定位' : '手机预检中')
-      : row.preparation_started_at_utc && row.status === 'scheduled' ? '准备测试中' : '';
-    const s1 = row.status === 'running' || row.status === 'completed'
-      ? '<br><span class="muted">' + (row.s1_confirmed_at_utc ? 'S1 已核对' : 'S1 暂无核对记录') + '</span>' : '';
-    const last = row.gps_last_received_at_utc ? fmtTime(row.gps_last_received_at_utc)
-      : row.gps_test_received ? '测试已收到' : '暂无回传';
-    return `<tr data-participant-id="${esc(row.participant_id)}">
-      <td data-label="被试编号"><strong>${esc(row.participant_id)}</strong></td>
-      <td data-label="姓名及联系">${esc(row.name || '—')}<br><span class="muted">${esc(row.phone || '')}</span></td>
-      <td data-label="状态">${badge(row.status)}${hint ? '<br><span class="muted">' + hint + '</span>' : ''}${s1}</td>
-      <td data-label="进度">${studyProgress(row)}${row.valid_days != null && ['running','completed'].includes(row.status)
-        ? `<span class="muted">采集完整 ${esc(row.valid_days)} 天</span>` : ''}</td>
-      <td data-label="计划或实际日期">${esc(row.start_date || row.expected_start || '—')} → ${esc(row.end_date || row.expected_end || '—')}</td>
-      <td data-label="设备包">${esc(row.pack_id || '—')} ${row.logistics_status ? badge(row.logistics_status) : ''}
-        ${row.pending_return_packs?.length ? '<br>待收回 ' + esc(row.pending_return_packs.join('、')) : ''}</td>
-      <td data-label="负责 RA">${esc(row.assigned_ra || '—')}</td>
-      <td data-label="GPS 回传"><div class="gps-cell">${gpsBadge(row.gps_status)}<span class="muted">${last}</span></div></td>
-      <td data-label="当前问卷">${row.questionnaire_today_completed || 0}/${row.questionnaire_today_expected ?? 2}</td>
-      <td data-label="当前光谱">${lightingStatus(row)}</td><td data-label="工作入口">${row.portal_enabled ? badge('connected') : '未生成'}</td>
-      <td data-label="操作"><div class="subject-actions">${subjectActions(row)}</div></td></tr>`;
-  }).join('');
+  const search = $('subjectSearch').value.trim().toLowerCase();
+  const filter = $('subjectStatus').value || 'all';
+  $('subjectReset').hidden = !search && filter==='all';
+  if (subjectLoadState) {
+    $('subjectPager').hidden = true;
+    $('subjectCount').textContent = subjectLoadState==='loading' ? '读取中…' : '读取失败';
+    $('subjectRows').innerHTML = `<tr class="subject-empty"><td colspan="6">${subjectLoadState==='loading'
+      ? '正在读取被试名册…' : '暂时无法读取名册。 <button class="btn small" data-subject-retry>重试</button>'}</td></tr>`;
+    return;
+  }
+  const key = filter + ':' + search;
+  if (key!==subjectFilterKey) {
+    subjectFilterKey = key;
+    subjectPage = 0;
+    subjectExpanded = '';
+  }
+  if (subjectTarget && subjectTarget.toLowerCase()!==search) subjectTarget = '';
+  const tokens = search.split(/\s+/);
+  const rows = subjectCache.filter(row => {
+    if (!subjectFilter(row,filter)) return false;
+    if (subjectTarget) return row.participant_id===subjectTarget;
+    if (!search) return true;
+    const fields = [row.participant_id,row.name,row.assigned_ra,row.pack_id,...(row.pending_return_packs||[])].join(' ').toLowerCase();
+    return tokens.every(token=>fields.includes(token));
+  });
+  const pages = Math.max(1,Math.ceil(rows.length / subjectPageSize));
+  subjectPage = Math.max(0, Math.min(pages-1,subjectPage));
+  const visible = rows.slice(subjectPage*subjectPageSize, (subjectPage+1)*subjectPageSize);
+  $('subjectCount').textContent = rows.length===subjectCache.length ? `共 ${rows.length} 人` : `${rows.length} / ${subjectCache.length} 人`;
+  $('subjectRows').innerHTML = visible.map(subjectRow).join('') ||
+    `<tr class="subject-empty"><td colspan="6">${subjectCache.length?'暂无匹配被试':'暂无被试'}</td></tr>`;
+  $('subjectPager').hidden = pages<=1;
+  $('subjectPageInfo').textContent = `第 ${subjectPage+1} / ${pages} 页`;
+  $('subjectPrev').disabled = subjectPage===0;
+  $('subjectNext').disabled = subjectPage===pages-1;
+}
+
+function openSubjectWorkspace(pid) {
+  subjectExpanded = subjectTarget = String(pid);
+  $('subjectSearch').value = subjectTarget;
+  $('subjectStatus').value = 'all';
+  subjectFilterKey = 'all:' + subjectTarget.toLowerCase();
+  subjectPage = 0;
+  return showTab('subjects');
+}
+
+$('subjectReset').addEventListener('click', () => {
+  $('subjectSearch').value = '';
+  $('subjectStatus').value = 'all';
+  subjectTarget = '';
+  renderSubjectRows();
+  $('subjectSearch').focus();
+});
+for (const [id,step] of [['subjectPrev',-1],['subjectNext',1]]) {
+  $(id).addEventListener('click', () => {
+    subjectPage += step;
+    subjectExpanded = '';
+    renderSubjectRows();
+    $('subjectSearch').scrollIntoView({block:'center'});
+  });
 }
 
 $('subjectRows').addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
   const data = button.dataset;
-  if (data.prepare) openPrepare(data.prepare);
+  if (data.subjectRetry!==undefined) renderSubjects();
+  else if (data.subjectMore) {
+    subjectExpanded = subjectExpanded===data.subjectMore ? '' : data.subjectMore;
+    renderSubjectRows();
+    const toggle = [...$('subjectRows').querySelectorAll('[data-subject-more]')].find(b=>b.dataset.subjectMore===data.subjectMore);
+    toggle?.focus({preventScroll:true});
+    if (subjectExpanded) $('subjectRows').querySelector('[data-subject-panel]')?.scrollIntoView({block:'nearest'});
+  }
+  else if (data.subjectIncident || data.subjectHold) openIncidentForm(data.subjectIncident || data.subjectHold, '', !!data.subjectHold);
+  else if (data.subjectSwap) openReplaceDevice(data.subjectSwap);
+  else if (data.subjectWithdraw || data.subjectCancel) {
+    const row = subjectCache.find(x => x.participant_id === (data.subjectWithdraw || data.subjectCancel));
+    if (!row) return;
+    if (data.subjectWithdraw) openWithdrawal(row);
+    else openCancelPreparation(row.participant_id, row);
+  }
+  else if (data.prepare) openPrepare(data.prepare);
   else if (data.start) openStart(data.start, data.pack);
   else if (data.endStudy) openEndStudy(data.endStudy);
   else if (data.editSubject) openSubjectEdit(data.editSubject);
@@ -130,10 +301,7 @@ function openEndStudy(pid) {
   endSnapshot = {...subject};
   const closing = subject.awaiting_final_morning;
   $('endStudyTitle').textContent = `${closing ? '完成结题' : '实验结束'} · ${pid}`;
-  const outstanding = subject.closeout ? [
-    ...subject.closeout.missing,
-    ...subject.closeout.pending_uploads.map(row => `${row.date_local} Lighting 上传/检查未完成`)
-  ] : [];
+  const outstanding = subjectOutstanding(subject);
   $('endStudySummary').innerHTML = `<strong>${esc(subject.name || pid)}</strong>
     <span>${subjectDeviceText(subject)}</span>` + (closing
       ? `<span>${esc(outstanding.join('、') || '结题任务已齐全')}</span>` : '');
@@ -190,9 +358,19 @@ async function submitEndStudy() {
 let subjectRequest = 0, preparationRequest = 0;
 async function renderSubjects() {
   const request = ++subjectRequest;
-  const rows = await api('/api/v1/web/subjects');
-  if (request !== subjectRequest) return;
-  subjectCache = rows;
+  subjectLoadState = 'loading';
+  renderSubjectRows();
+  try {
+    const rows = await api('/api/v1/web/subjects');
+    if (request !== subjectRequest) return;
+    subjectCache = rows;
+    subjectLoadState = '';
+  } catch (error) {
+    if (request !== subjectRequest) return;
+    subjectLoadState = 'failed';
+    renderSubjectRows();
+    throw error;
+  }
   renderSubjectRows();
 }
 
@@ -217,28 +395,35 @@ async function submitSubject(dialogId, buttonId, action, changes, message, showC
 }
 
 function saveSubjectEdit() {
-  const body = {batch_id:$('seBatch').value,assigned_ra:$('seRa').value,notes:$('seNotes').value};
+  const body = {assigned_ra:$('seRa').value,notes:$('seNotes').value};
   if (!$('seStart').disabled) body.planned_start = $('seStart').value;
   if (!$('seEnd').disabled) body.planned_end = $('seEnd').value;
   return submitSubject('subjectEditDialog','subjectEditSubmit','',body,'被试信息已更新');
 }
 
 function enrollmentFields(prefix, subject) {
-  const hasPhone = subject.phone_checked_at_utc || subject.gps_test_received;
-  return `<div class="callout" id="${prefix}Checks">
-    <label><input id="${prefix}Consent" type="checkbox" ${subject.consent_confirmed_at_utc ? 'checked disabled' : ''}> 已核对本人知情同意</label>
-    ${prefix === 'prep' ? `<label><input id="prepS1" type="checkbox" ${subject.s1_confirmed_at_utc ? 'checked disabled' : ''}> 已核对外部 S1 入组问卷</label>` : ''}
-    <div id="${prefix}Phone">
-      ${hasPhone ? '手机预检已核对' : subject.phone_check_exception ? '已记录手机预检例外' :
-        `<label>手机预检
+  // A cancelled preparation invalidates earlier checks, just as on the server.
+  const current = subject.preparation_started_at_utc ? subject : {};
+  const phoneDone = current.phone_checked_at_utc || current.gps_test_received;
+  const checks = [];
+  if (!current.consent_confirmed_at_utc)
+    checks.push(`<label><input id="${prefix}Consent" type="checkbox"> 已核对本人知情同意</label>`);
+  if (!current.s1_confirmed_at_utc)
+    checks.push(`<label><input id="${prefix}S1" type="checkbox"> 已核对外部 S1 入组问卷</label>`);
+  if (!phoneDone) {
+    const phone = current.phone_check_exception
+      ? `手机预检例外 · ${esc(current.phone_check_exception)}`
+      : `<label>手机预检
           <select id="${prefix}PhoneMethod">
             <option value="">请选择核对结果</option>
             <option value="manual">已现场核对定位和回传</option>
             <option value="exception">暂未完成，登记例外</option>
           </select>
         </label>
-        <input id="${prefix}PhoneNote" hidden maxlength="500" placeholder="请说明例外原因，仍需完成设备教学">`}
-    </div></div>`;
+        <input id="${prefix}PhoneNote" hidden maxlength="500" placeholder="请说明例外原因，仍需完成设备教学">`;
+    checks.push(`<div id="${prefix}Phone">${phone}</div>`);
+  }
+  return checks.length ? `<div class="callout" id="${prefix}Checks">${checks.join('')}</div>` : '';
 }
 
 function watchEnrollment(prefix) {
@@ -249,9 +434,12 @@ function watchEnrollment(prefix) {
 }
 
 function enrollmentInput(prefix, phoneOnly=false) {
-  const body = {consent_confirmed:$(prefix + 'Consent').checked,
-    s1_confirmed:$(prefix === 'prep' ? 'prepS1' : 's1Confirmed').checked};
-  if (!body.consent_confirmed || !body.s1_confirmed) {
+  const subject = $(prefix === 'prep' ? 'prepareDialog' : 'startDialog').snapshot;
+  const current = subject.preparation_started_at_utc ? subject : {};
+  const body = {};
+  if (!current.consent_confirmed_at_utc) body.consent_confirmed = !!$(prefix + 'Consent')?.checked;
+  if (!current.s1_confirmed_at_utc) body.s1_confirmed = !!$(prefix + 'S1')?.checked;
+  if (body.consent_confirmed === false || body.s1_confirmed === false) {
     toast('请先核对知情同意和外部 S1 入组问卷', 'error');
     return null;
   }
@@ -291,15 +479,17 @@ async function openPrepare(pid) {
 
 function updatePrepareMode() {
   const pack = $('prepPack').value, binding = !!$('prepareDialog').snapshot.phone_only;
-  $('prepPhone').hidden = !pack;
-  $('prepDelivery').disabled = $('prepTracking').disabled = !pack;
+  if ($('prepPhone')) {
+    $('prepPhone').hidden = !pack;
+    $('prepChecks').hidden = !pack && !$('prepConsent') && !$('prepS1');
+  }
+  $('prepDelivery').parentElement.hidden = $('prepDelivery').disabled = !pack;
+  $('prepTracking').parentElement.hidden = $('prepTracking').disabled = !pack || !$('prepDelivery').value;
   $('prepareSubmit').disabled = binding && !pack;
   $('prepareSubmit').textContent = pack || binding ? '分配设备并开始教学' : '开始手机预检';
-  $('prepareDialog').querySelector('.muted').textContent = pack || binding
-    ? '本次发放后按 10 秒间隔试录。有效 GPS 与本次光谱短测均通过后自动就绪。'
-    : '先用研究入口测试定位回传，完成后可暂停定位。再从被试列表发放设备，保留手机连接。已现场预检可直接选包。';
 }
 $('prepPack').addEventListener('change', updatePrepareMode);
+$('prepDelivery').addEventListener('change', updatePrepareMode);
 
 function prepareSubject() {
   const phoneOnly = !$('prepPack').value && !$('prepareDialog').snapshot.phone_only;
@@ -310,18 +500,17 @@ function prepareSubject() {
   const pack = $('prepareDialog').availablePacks.find(x => x.pack_id === $('prepPack').value);
   if (!pack) return toast('请核对实际发放的设备包','error');
   const body = {...checks, pack_id:pack.pack_id,pack_revision:pack.revision,
-    delivery_method:$('prepDelivery').value,tracking_number:$('prepTracking').value};
+    delivery_method:$('prepDelivery').value,tracking_number:$('prepTracking').disabled ? '' : $('prepTracking').value};
   return submitSubject('prepareDialog','prepareSubmit','/prepare',body,'已进入准备测试',true);
 }
 
-function openCancelPreparation(pid) {
-  const source = $('subjectEditDialog').snapshot;
+function openCancelPreparation(pid, source = $('subjectEditDialog').snapshot) {
   const original = source?.participant_id === pid ? source : subjectCache.find(x => x.participant_id === pid);
   $('cancelPreparationDialog').snapshot = {...original,participant_id:pid};
   $('cancelPrepTitle').textContent = `取消准备测试 · ${pid}`;
   $('cancelPrepSubmit').disabled = false;
   $('cancelPrepReason').value = $('cancelPrepSent').value = '';
-  $('cancelPrepSent').disabled = !!original?.phone_only;
+  $('cancelPrepSent').parentElement.hidden = $('cancelPrepSent').disabled = !!original?.phone_only;
   if (original?.phone_only) {
     $('cancelPrepTitle').textContent = `取消手机预检并停收定位 · ${pid}`;
     $('cancelPrepSent').value = 'in_hand';
@@ -349,10 +538,6 @@ function openWithdrawal(subject) {
   dialog.showModal();
 }
 
-$('editWithdrawBtn').addEventListener('click', () => {
-  $('subjectEditDialog').close();
-  openWithdrawal($('subjectEditDialog').snapshot);
-});
 $('withdrawConfirm').addEventListener('input', () => {
   $('withdrawSubmit').disabled = $('withdrawConfirm').value !== $('withdrawDialog').snapshot.participant_id;
 });
@@ -366,28 +551,22 @@ function openSubjectEdit(pid){
   const x=subjectCache.find(row=>row.participant_id===pid);if(!x)return;
   $('subjectEditDialog').snapshot = {...x};
   $('subjectEditSubmit').disabled = false;
-  $('editWithdrawBtn').classList.toggle('hidden',!['scheduled','ready','running'].includes(x.status));
-  selectedEditSubject=pid;$('subjectEditTitle').textContent=`编辑被试 ${pid}`;
-  $('seBatch').value=x.batch_id||'';$('seRa').value=x.assigned_ra||'';
-  $('seStart').value=x.start_date||x.expected_start||'';$('seEnd').value=x.end_date||x.expected_end||'';$('seNotes').value=x.notes||'';
+  $('subjectEditTitle').textContent=`编辑被试 ${pid}`;
+  $('seRa').value=x.assigned_ra||'';
+  $('seNotes').value=x.notes||'';
+  setReservationDates('se',x.start_date||x.expected_start,x.end_date||x.expected_end);
   const exposureEnded=Boolean(x.final_end||x.awaiting_final_morning||x.exposure_ended_at_utc||['completed','withdrawn'].includes(x.status));
   const startLocked=exposureEnded||x.status==='running'||Boolean(x.start_date);
   $('seStart').disabled=startLocked;$('seEnd').disabled=exposureEnded;
-  $('subjectEditDateHint').textContent=exposureEnded?'曝光已结束，实验日期已锁定；修改备注、批次或负责人不会恢复采集。':startLocked?'正式运行后开始日期已锁定；如需延期，请在结束曝光前调整结束日期。提前结束请使用“实验结束”入口。':'预约日期可调整；正式开始后锁定开始日期，结束曝光后锁定全部实验日期。';
-  $('subjectEditDevice').innerHTML=`<strong>设备归属</strong><span>${subjectDeviceText(x)}</span>`;
-  const canReplace=Boolean(x.preparation_started_at_utc)&&(['scheduled','ready'].includes(x.status)||(x.status==='running'&&!exposureEnded));
-  $('editReplaceDeviceBtn').classList.toggle('hidden',!canReplace || !!x.phone_only);
-  $('editCancelPreparationBtn').classList.toggle('hidden',!(x.preparation_started_at_utc&&['scheduled','ready'].includes(x.status)));
+  $('seStart').parentElement.hidden = $('seEnd').parentElement.hidden = exposureEnded;
+  $('subjectEditDevice').hidden = !x.pack_id;
+  $('subjectEditDevice').innerHTML = subjectDeviceText(x);
   $('subjectEditDialog').showModal()
 };
 
-function planLength(subject) {
-  const days = (Date.parse(subject.expected_end)-Date.parse(subject.expected_start))/86400000+1;
-  return Number.isInteger(days) && days>0 ? days : 14;
-}
-
 function updateStartDuration(shift) {
-  const start = $('sStart').value, planned = planLength($('startDialog').snapshot);
+  const subject = $('startDialog').snapshot;
+  const start = $('sStart').value, planned = planDays(subject.expected_start,subject.expected_end);
   if (shift && start) $('sEnd').value = addLocalDays(start,planned-1);
   const end = $('sEnd').value;
   const days = (Date.parse(end)-Date.parse(start))/86400000+1;
@@ -410,11 +589,9 @@ function openStart(pid) {
   dialog.snapshot = {...subject};
   $('startSubmit').disabled = false;
   dialog.dataset.pack = subject.pack_id || '';
-  $('s1Confirmed').checked = $('s1Confirmed').disabled = !!subject.s1_confirmed_at_utc;
   $('startDeviceFacts').innerHTML = `<strong>当前设备包 ${esc(subject.pack_id || '—')}</strong>
     <span>Lighting ${esc(subject.light_serial || '—')} · AX3 ${esc(subject.ax3_serial || '—')}</span>
     ${subject.preparation_override_reason ? `<span>人工跳过测试 · ${esc(subject.preparation_override_reason)}</span>` : ''}
-    <span>如需调整设备，请在正式开始前核对设备分配。</span>
     ${enrollmentFields('start',subject)}
     <strong id="startDuration"></strong>
     <label hidden><input type="checkbox" id="confirmDuration"> 已核对特殊实验周期</label>`;

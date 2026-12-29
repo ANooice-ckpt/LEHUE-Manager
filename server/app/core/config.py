@@ -119,6 +119,7 @@ def _oss_credential_mode() -> str:
 class Settings:
     project_name: str = os.getenv("PROJECT_NAME", "LEHUE")
     domain: str = os.getenv("DOMAIN", "localhost")
+    local_http_port: int = _int("LEHUE_LOCAL_PORT", 8085)
     app_version: str = APP_VERSION
     runtime_env: str = _RUNTIME_ENV
     study_timezone: str = os.getenv("STUDY_TIMEZONE", "Asia/Shanghai")

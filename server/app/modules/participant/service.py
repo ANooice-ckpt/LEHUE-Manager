@@ -557,7 +557,7 @@ def submit_activity_diary(token: str, data: dict) -> dict:
 def submit_questionnaire(
     token: str, form_key: str, answers: dict, date_local: str = "", *,
     form_version: str = "", client_submitted_at_utc: str = "",
-    alertness_at_utc: str = "", recall_only: bool = False,
+    alertness_at_utc: str = "", recall_only: bool = False, after_waking: bool = False,
 ) -> dict:
     subject = _resolve_subject(token)
     if not subject:
@@ -573,8 +573,10 @@ def submit_questionnaire(
         raise LookupError("questionnaire not found")
     if not isinstance(answers, dict):
         raise ValueError("问卷答案格式无效")
-    if not isinstance(recall_only, bool):
+    if not isinstance(recall_only, bool) or not isinstance(after_waking, bool):
         raise ValueError("请核对问卷作答方式")
+    if after_waking and (form_key != "evening" or version != FORM_VERSION or not date_local or recall_only):
+        raise ValueError("起床后保留即时答案仅适用于指定实验日的新版睡前问卷")
     if (recall_only or alertness_at_utc) and (form_key == "s2" or version != FORM_VERSION):
         raise ValueError("该问卷不包含即时作答时间")
     if client_submitted_at_utc and not date_local:
@@ -615,10 +617,15 @@ def submit_questionnaire(
                        WHERE participant_id=? AND form_key='morning' AND date_local=?""",
                     (subject["participant_id"], assignment["date_local"]),
                 ).fetchone()
-        available = moment_available(form_key, exposure_day, local_now, woke=bool(woke_at))
+        # The participant can report waking before the morning response is received.
+        # Keep any earlier answers and assess their timestamps independently below.
+        has_moment = any(answers.get(key) for key in ("alertness", "next_wake_constraint"))
+        if after_waking and (exposure_day >= local_now.date() or not has_moment):
+            raise ValueError("请核对待补填的睡前问卷日期和已记录的即时答案")
+        available = moment_available(form_key, exposure_day, local_now, woke=after_waking or bool(woke_at))
         if not available or recall_only:
             form = for_recall(form)
-        if recall_only and any(answers.get(key) for key in ("alertness", "next_wake_constraint")):
+        if recall_only and has_moment:
             raise ValueError("补填请跳过已错过的即时项目")
     normalized = validate_answers(form, answers or {})
     if form_key != "s2" and version == FORM_VERSION:

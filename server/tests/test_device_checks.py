@@ -1,6 +1,9 @@
 """Synthetic field checks, including the seam between phone verification and custody."""
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -38,6 +41,7 @@ def test_migration_marks_only_unrestocked_returns_and_never_creates_handover():
 
 @pytest.fixture
 def stack(monkeypatch, tmp_path):
+    monkeypatch.setenv("STUDY_TIMEZONE", "Asia/Shanghai")
     config, database, _, _, admin, _ = _reload_stack(monkeypatch, str(tmp_path))
     today = admin.local_today()
     with database.db() as conn:
@@ -48,6 +52,32 @@ def stack(monkeypatch, tmp_path):
     for pack in ("D01", "D02"):
         admin.upsert_device({"pack_id": pack, "light_serial": "L" + pack, "ax3_serial": "A" + pack}, "pi")
     return config, database, admin
+
+
+@pytest.mark.parametrize(("fields", "status"), [
+    ({"delivery_method": "现场领取"}, "in_use"),
+    ({}, "in_use"),
+    ({"tracking_number": "DEMO-TRACK"}, "outbound"),
+    ({"delivery_method": "快递"}, "outbound"),
+])
+def test_handover_status_from_method_and_tracking(stack, fields, status):
+    _, database, admin = stack
+    admin.prepare_subject("001", {**BASE, "phone_checked": True, "pack_id": "D01", **fields}, "pi", ORIGIN)
+    with database.db() as conn:
+        assert conn.execute("SELECT logistics_status FROM study_subjects").fetchone()[0] == status
+        assert conn.execute("SELECT status FROM device_packs WHERE pack_id='D01'").fetchone()[0] == status
+
+
+def test_reschedule_moved_pack_keeps_its_handover_date(stack):
+    _, database, admin = stack
+    admin.prepare_subject("001", {**BASE, "phone_checked": True, "pack_id": "D01",
+                                  "delivery_method": "快递"}, "pi", ORIGIN)
+    with database.db() as conn:
+        issued = conn.execute("SELECT issued_date FROM device_packs WHERE pack_id='D01'").fetchone()[0]
+    admin.update_subject("001", {"planned_start": "2028-02-19"}, "pi")
+    with database.db() as conn:
+        pack = conn.execute("SELECT * FROM device_packs WHERE pack_id='D01'").fetchone()
+        assert pack["expected_return_date"] == "2028-03-03" and pack["issued_date"] == issued
 
 
 def _phone(admin):
@@ -166,7 +196,6 @@ def test_serials_are_unique_and_reclaimed_after_removal(stack, field):
 
 
 def test_running_swap_task_keeps_existing_exposure_and_follows_active_assignment(stack):
-    from types import SimpleNamespace
     from fastapi import HTTPException
     from app.modules.admin.workbench import confirm_swap
     _, db, admin = stack
@@ -188,6 +217,70 @@ def test_running_swap_task_keeps_existing_exposure_and_follows_active_assignment
     assert admin.list_device_assignments("001")[1]["swap_check"]=="confirmed"
     with db.db() as conn:
         assert conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='device.swap.check'").fetchone()[0]==1
+
+
+def test_matrix_and_pi_export_exclude_preparation_swap(stack, monkeypatch):
+    from app.modules.admin import workbench
+
+    _, db, admin = stack
+    day = "2026-09-10"
+    zone = ZoneInfo("Asia/Shanghai")
+    with db.db() as conn:
+        conn.execute("UPDATE study_subjects SET expected_start=?,expected_end=?", (day, day))
+    monkeypatch.setattr(admin, "local_today", lambda: day)
+    monkeypatch.setattr(workbench, "clock", lambda: datetime(2026, 9, 10, 20, tzinfo=zone))
+    monkeypatch.setattr(admin, "now_iso", lambda: "2026-09-10T00:00:00Z")
+    admin.prepare_subject("001", {**BASE, "pack_id": "D01", "phone_checked": True}, "pi", ORIGIN)
+    monkeypatch.setattr(admin, "now_iso", lambda: "2026-09-10T01:00:00Z")
+    admin.replace_subject_device("001", {"pack_id": "D02"}, "ra")
+    with db.db() as conn:
+        conn.execute("UPDATE study_subjects SET status='ready'")
+    monkeypatch.setattr(admin, "now_iso", lambda: "2026-09-10T02:00:00Z")
+    admin.start_subject("001", {**BASE, "start_date": day, "end_date": day}, "pi", ORIGIN)
+
+    def check(expected):
+        row, = workbench.timeline("001")["days"]
+        exported = json.loads(workbench.export_days(SimpleNamespace(username="pi")).body)
+        assert row["packs"] == exported["packs"] == expected
+        assert not row["pack_time_review"] and not exported["pack_time_review"]
+
+    check(["D02"])
+    admin.upsert_device({"pack_id": "D03"}, "pi")
+    monkeypatch.setattr(admin, "now_iso", lambda: "2026-09-10T03:00:00Z")
+    admin.replace_subject_device("001", {"pack_id": "D03"}, "ra")
+    check(["D02", "D03"])
+    assert [r["pack_id"] for r in admin.list_device_assignments("001")] == ["D01", "D02", "D03"]
+
+
+def test_matrix_midnight_end_and_legacy_assignment_times(stack, monkeypatch):
+    from app.modules.admin import workbench
+
+    _, db, _ = stack
+    zone = ZoneInfo("Asia/Shanghai")
+    monkeypatch.setattr(workbench, "clock", lambda: datetime(2026, 9, 12, 12, tzinfo=zone))
+    with db.db() as conn:
+        conn.execute("""UPDATE study_subjects SET status='completed',start_date='2026-09-10',
+                     final_end='2026-09-11',formal_started_at_utc='2026-09-10T02:00:00Z',
+                     exposure_ended_at_utc='2026-09-11T01:00:00Z'""")
+        conn.executemany("""INSERT INTO device_assignments(participant_id,pack_id,effective_from_date,
+                         effective_from_utc,effective_to_date,effective_to_utc,created_at_utc)
+                         VALUES('001',?,?,?,?,?,'now')""", [
+            ("D01", "2026-09-10", "2026-09-10T01:00:00Z", "2026-09-11", "2026-09-10T16:00:00Z"),
+            ("D02", "2026-09-11", "2026-09-11T00:00:00+08:00", "2026-09-11", "2026-09-11T01:00:00Z"),
+            ("D01", "2026-09-11", "2026-09-11T01:00:00Z", "", ""),
+        ])
+    first, last = workbench.timeline("001")["days"]
+    assert first["packs"] == ["D01"] and last["packs"] == ["D02"]
+    assert not first["pack_time_review"] and not last["pack_time_review"]
+    with db.db() as conn:
+        conn.execute("UPDATE study_subjects SET formal_started_at_utc=''")
+    first, last = workbench.timeline("001")["days"]
+    assert first["pack_time_review"] and not last["pack_time_review"]
+    with db.db() as conn:
+        conn.execute("UPDATE device_assignments SET effective_to_utc='unknown' WHERE id=1")
+    first, last = workbench.timeline("001")["days"]
+    assert first["packs"] == ["D01"] and last["packs"] == ["D01", "D02"]
+    assert first["pack_time_review"] and last["pack_time_review"]
 
 
 def test_return_check_bound_to_old_assignment_even_after_repair(stack):
@@ -223,7 +316,6 @@ def test_explicit_short_duration_and_manual_override(stack, monkeypatch):
     from app.modules.admin.skip_preparation import skip_preparation_test
 
     # Exercise only the PROD field-validation switch. All stores remain in tmp_path.
-    from types import SimpleNamespace
     validations = SimpleNamespace(runtime_env="prod", study_timezone=config.settings.study_timezone)
     from app.modules.device import checks
     import app.modules.admin.skip_preparation as skip

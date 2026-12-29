@@ -5,7 +5,7 @@ import base64
 import binascii
 import re
 import secrets
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from app.core import config
@@ -30,7 +30,7 @@ def list_candidates():
                       fixed_position_ratio,screen_time_ratio,indoor_daylight,artificial_light_reliance,
                       outdoor_time,exposure_mechanism,work_district,home_district,commute_mode,
                       commute_duration,phone_os,willingness,pickup_method,
-                      availability,c.notes,source_seq,s0_source_id,in_latest_snapshot,c.created_at_utc,c.updated_at_utc,
+                      availability,c.notes,source_seq,s0_source_id,(s0_import_uid<>'') imported,in_latest_snapshot,c.created_at_utc,c.updated_at_utc,
                       COALESCE(cl.outcome,'uncontacted') contact_outcome,
                       COALESCE(cl.id,0) contact_revision,
                       COALESCE(cl.next_action,'') contact_next_action,
@@ -43,27 +43,39 @@ def list_candidates():
         )]
 
 
+def _check_contact_revision(latest, data):
+    # Older forms have no revision. They are current only before the first contact.
+    revision = data.get("contact_revision", 0)
+    if type(revision) is not int or revision != (latest["id"] if latest else 0):
+        raise ValueError("该候选人已有新的联系记录，请刷新后核对")
+
+
 def add_candidate_contact(candidate_uid: str, data: dict[str, Any], operator: str) -> dict:
     outcome = str(data.get("outcome") or "").strip()
-    allowed = {"uncontacted", "no_answer", "follow_up", "declined", "scheduled"}
+    allowed = {"uncontacted", "no_answer", "follow_up", "declined", "scheduled", "reconfirmed"}
     if outcome not in allowed:
         raise ValueError("invalid contact outcome")
     now = now_iso()
     with identity_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        candidate = conn.execute("SELECT age_group,willingness,linked_participant_id FROM candidates WHERE candidate_uid=?", (candidate_uid,)).fetchone()
+        candidate = conn.execute("""SELECT age_group,willingness,linked_participant_id,in_latest_snapshot
+                                    FROM candidates WHERE candidate_uid=?""", (candidate_uid,)).fetchone()
         if not candidate:
             raise ValueError("candidate not found")
         if not candidate["linked_participant_id"] and (
             s0_import.reference_only(candidate["willingness"]) or s0_import.underage(candidate["age_group"])
         ):
             raise ValueError("该候选人仅保留作参考调查，请勿联系")
-        if "contact_revision" in data:
-            latest = conn.execute(
-                "SELECT COALESCE(MAX(id),0) FROM contact_logs WHERE candidate_uid=?", (candidate_uid,)
-            ).fetchone()[0]
-            if latest != data["contact_revision"]:
-                raise ValueError("该候选人已有新的联系记录，请刷新后核对")
+        latest = conn.execute(
+            "SELECT id,outcome FROM contact_logs WHERE candidate_uid=? ORDER BY id DESC LIMIT 1", (candidate_uid,)
+        ).fetchone()
+        _check_contact_revision(latest, data)
+        declined = not candidate["linked_participant_id"] and latest and latest["outcome"] == "declined"
+        if outcome == "reconfirmed":
+            if not declined or not candidate["in_latest_snapshot"]:
+                raise ValueError("候选状态已变更，不能登记重新同意，请刷新后核对")
+        elif declined:
+            raise ValueError("候选人已拒绝参加，请勿联系。仅在本人主动重新同意后登记")
         conn.execute(
             """INSERT INTO contact_logs(candidate_uid,contacted_at_utc,channel,outcome,next_action,notes,operator_username)
                VALUES(?,?,?,?,?,?,?)""",
@@ -110,8 +122,9 @@ def update_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
             raise ValueError("candidate not found")
         if "expected_updated_at_utc" in data and data["expected_updated_at_utc"] != row["updated_at_utc"]:
             raise ValueError("候选资料已变化，请刷新后核对")
-        values = [str(data.get(field, row[field]) or "").strip() for field in CANDIDATE_EDIT_FIELDS]
-        assignments = ",".join(f"{field}=?" for field in CANDIDATE_EDIT_FIELDS)
+        fields = [f for f in CANDIDATE_EDIT_FIELDS if f != "source" or not row["s0_import_uid"]]
+        values = [str(data.get(field, row[field]) or "").strip() for field in fields]
+        assignments = ",".join(f"{field}=?" for field in fields)
         conn.execute(
             f"UPDATE candidates SET {assignments},updated_at_utc=? WHERE candidate_uid=?",
             [*values, now, candidate_uid],
@@ -119,9 +132,35 @@ def update_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
     audit(operator, "candidate.update", "candidate", candidate_uid)
 
 
+def _next_id(conn) -> str:
+    # The caller holds BEGIN IMMEDIATE on both databases through the binding.
+    # Closed/withdrawn subjects, GPS-only accounts and orphaned links stay reserved.
+    used = {row[0] for row in conn.execute("""
+        SELECT participant_id FROM study_subjects
+        UNION ALL SELECT participant_id FROM participants
+        UNION ALL SELECT linked_participant_id FROM identity_data.candidates
+                  WHERE linked_participant_id IS NOT NULL
+    """)}
+    for number in range(1, 1000):
+        sid = f"{number:03d}"
+        if sid not in used:
+            return sid
+    raise ValueError("001 至 999 均已占用，无法自动分配编号")
+
+
+def reservation_end(start: str, duration: int = 14) -> str:
+    if not start:
+        return ""
+    try:
+        return (date.fromisoformat(start) + timedelta(days=duration - 1)).isoformat()
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("请核对预约起止日期") from exc
+
+
 def promote_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
     sid = str(data.get("participant_id") or "").strip()
-    if not SUBJECT_RE.fullmatch(sid):
+    auto = data.get("auto_id") is True and not sid
+    if not auto and not SUBJECT_RE.fullmatch(sid):
         raise ValueError("participant_id must be three digits, e.g. 006")
     now = now_iso()
     with db() as conn:
@@ -146,21 +185,35 @@ def promote_candidate(candidate_uid: str, data: dict[str, Any], operator: str):
             raise ValueError("该候选人未满 18 岁，不能参加本次成人设备实验")
         if not cand["in_latest_snapshot"]:
             raise ValueError("候选人不在最新问卷累计表中，请刷新候选列表并核对来源")
+        # Check the contact log under the same write lock as both sides of the binding.
+        latest = conn.execute(
+            "SELECT id,outcome FROM identity_data.contact_logs WHERE candidate_uid=? ORDER BY id DESC LIMIT 1",
+            (candidate_uid,),
+        ).fetchone()
+        if latest and latest["outcome"] == "declined":
+            raise ValueError("候选人已拒绝参加，不能赋 ID，请刷新候选列表")
+        _check_contact_revision(latest, data)
         if "expected_updated_at_utc" in data and data["expected_updated_at_utc"] != cand["updated_at_utc"]:
             raise ValueError("候选资料已变化，请刷新后核对")
         start, end = (str(data.get(k) or "").strip() for k in ("expected_start", "expected_end"))
+        if start and not end:
+            end = reservation_end(start)
         try:
             days = [date.fromisoformat(day) for day in (start, end) if day]
         except ValueError as exc:
             raise ValueError("请核对预约起止日期") from exc
         if len(days) == 2 and days[1] < days[0]:
             raise ValueError("预约结束不能早于预约开始")
+        if auto:
+            sid = _next_id(conn)
         if conn.execute("SELECT 1 FROM study_subjects WHERE participant_id=?", (sid,)).fetchone():
             raise ValueError("participant_id already exists")
+        responsible = str(data.get("assigned_ra") or "").strip() or operator
         conn.execute(
-            """INSERT INTO study_subjects(participant_id,candidate_uid,status,batch_id,expected_start,expected_end,pack_id,assigned_ra,notes,created_at_utc,updated_at_utc)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (sid,candidate_uid,"scheduled",str(data.get("batch_id") or ""),start,end,"",str(data.get("assigned_ra") or ""),str(data.get("notes") or ""),now,now),
+            """INSERT INTO study_subjects(participant_id,candidate_uid,status,expected_start,expected_end,
+                                          assigned_ra,notes,created_at_utc,updated_at_utc)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (sid, candidate_uid, "scheduled", start, end, responsible, str(data.get("notes") or ""), now, now),
         )
         conn.execute("UPDATE identity_data.candidates SET linked_participant_id=?,updated_at_utc=? WHERE candidate_uid=?", (sid,now,candidate_uid))
     audit(operator, "candidate.promote", "participant", sid, {"candidate_uid": candidate_uid})

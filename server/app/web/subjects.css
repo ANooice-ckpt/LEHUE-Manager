@@ -1,0 +1,111 @@
+/* Roster and contextual participant controls. */
+#tab-subjects .section-head,
+#tab-subjects .subject-heading,
+#tab-subjects .subject-filters,
+#tab-subjects .subject-buttons,
+#tab-subjects .subject-signals,
+#tab-subjects #subjectPager:not([hidden]) {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
+}
+#tab-subjects .subject-heading h2 { margin:0 }
+#tab-subjects .subject-heading .muted { font-size:12px }
+#tab-subjects .subject-filters input { width:260px; min-width:0 }
+#tab-subjects .subject-filters select { width:158px }
+#tab-subjects [hidden] { display:none!important }
+#tab-subjects :is(button,input,select):focus-visible { outline:2px solid var(--brand); outline-offset:2px }
+#tab-subjects table { table-layout:fixed; min-width:0; color:var(--text); font-variant-numeric:tabular-nums }
+#tab-subjects th { font-size:12px }
+#tab-subjects th:nth-child(1) { width:15% }
+#tab-subjects th:nth-child(2) { width:12% }
+#tab-subjects th:nth-child(3) { width:16% }
+#tab-subjects th:nth-child(4) { width:12% }
+#tab-subjects th:nth-child(5) { width:23% }
+#tab-subjects td { font-size:13px; padding:12px 10px; white-space:normal; overflow-wrap:anywhere }
+#tab-subjects .subject-name { font-size:14px }
+#tab-subjects .subject-name span { margin-right:3px; color:var(--brand) }
+#tab-subjects .subject-sub { display:block; font-size:12px; margin-top:4px; color:var(--muted) }
+#tab-subjects .subject-alert { color:#925406 }
+#tab-subjects .study-progress { min-width:0; max-width:215px }
+#tab-subjects .study-progress-label { gap:4px; font-size:12px }
+#tab-subjects .study-progress-track { height:5px; background:var(--line) }
+#tab-subjects .study-progress-track span { background:var(--brand) }
+#tab-subjects .subject-signals { gap:6px }
+#tab-subjects .subject-signal {
+  display:grid;
+  gap:2px;
+  font-weight:600;
+  font-size:12px;
+  flex:1;
+  min-width:3.5em;
+  line-height:1.5;
+}
+#tab-subjects .subject-signal > span:first-child { color:var(--muted); font-size:11px; font-weight:400 }
+#tab-subjects .subject-signal.ok { color:var(--brand) }
+#tab-subjects .subject-signal.warn { color:#925406 }
+#tab-subjects .subject-signal .badge { width:max-content; padding:0 3px; font-size:12px }
+#tab-subjects .subject-buttons { gap:6px }
+#tab-subjects .subject-buttons .btn { white-space:nowrap; min-height:30px }
+#tab-subjects .subject-matrix { border-color:var(--brand-border); color:var(--brand); background:var(--brand-faint) }
+#tab-subjects .subject-more { color:var(--brand); border-color:transparent; background:transparent }
+#tab-subjects .subject-more::after {
+  content:'';
+  display:inline-block;
+  width:6px;
+  height:6px;
+  margin:0 2px 3px 8px;
+  border:solid currentColor;
+  border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg);
+}
+#tab-subjects .subject-more[aria-expanded=true]::after { transform:rotate(225deg); margin-bottom:0 }
+#tab-subjects .subject-more:hover,
+#tab-subjects .subject-matrix:hover { background:var(--brand-tint) }
+#tab-subjects .subject-empty td { padding:34px 8px; text-align:center; color:var(--muted) }
+#tab-subjects .subject-open,
+#tab-subjects [data-subject-panel] { background:var(--brand-faint); box-shadow:inset 3px 0 var(--brand) }
+#tab-subjects [data-subject-panel] td { padding:0 14px 14px; font-weight:400; font-size:13px }
+#tab-subjects .subject-detail dl {
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px 32px;
+  margin:0;
+  padding:10px 0;
+  border-bottom:1px solid var(--line);
+}
+#tab-subjects .subject-detail dl > div { display:flex; align-items:baseline; gap:8px; min-width:0 }
+#tab-subjects .subject-detail dt { flex:none; font-size:12px; color:var(--muted) }
+#tab-subjects .subject-detail dd { margin:0; min-width:0 }
+#tab-subjects .subject-notes { margin:10px 0 0; white-space:pre-wrap }
+#tab-subjects .subject-detail .subject-buttons { margin-top:10px }
+#tab-subjects .subject-detail .subject-buttons strong { min-width:6em }
+#tab-subjects #subjectPager { justify-content:center; margin-top:14px; color:var(--muted); font-size:12px }
+@media (max-width:1150px) {
+  #tab-subjects td { padding:10px 6px }
+  #tab-subjects .subject-buttons .btn { padding:4px 6px }
+}
+@media (max-width:860px) {
+  #tab-subjects .subject-roster { padding:12px }
+  #tab-subjects .section-head { align-items:stretch }
+  #tab-subjects .subject-filters { width:100% }
+  #tab-subjects .subject-filters input { flex:1 1 220px }
+  #tab-subjects .subject-filters select { flex:1 0 145px }
+  #tab-subjects tr { border-bottom:1px solid var(--line); padding:8px 10px }
+  #tab-subjects tr:last-child { border-bottom:0 }
+  #tab-subjects tr.subject-open { border-bottom:0 }
+  #tab-subjects td { padding:5px 3px }
+  #tab-subjects td:first-child { font-weight:400; font-size:13px }
+  #tab-subjects td:not([data-label])::before { display:none }
+  #tab-subjects td:nth-child(5) { grid-column:span 2 }
+  #tab-subjects .subject-buttons .btn { min-height:36px; padding:6px 9px }
+  #tab-subjects [data-subject-panel] { padding:0 }
+  #tab-subjects .subject-detail { border-top:1px solid var(--line) }
+  #tab-subjects .subject-detail .subject-buttons strong { flex-basis:100% }
+}
+@media (max-width:540px) {
+  #tab-subjects .subject-filters input { flex:1 1 100% }
+  #tab-subjects .subject-detail dl { flex-direction:column }
+  #tab-subjects .subject-detail dt { width:5em }
+}

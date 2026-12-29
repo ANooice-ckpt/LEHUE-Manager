@@ -22,7 +22,7 @@ TRACCAR_PREFER_PLATFORM_PROVIDERS = False
 def gps_endpoint() -> str:
     domain = settings.domain.strip().rstrip("/")
     if domain in {"", "localhost", "127.0.0.1"}:
-        return "http://127.0.0.1:8085/api/v1/gps/traccar"
+        return f"http://127.0.0.1:{settings.local_http_port}/api/v1/gps/traccar"
     return f"https://{domain}/api/v1/gps/traccar"
 
 

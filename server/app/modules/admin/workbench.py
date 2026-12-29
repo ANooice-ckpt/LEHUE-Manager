@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -50,6 +50,8 @@ def overview(conn, subjects, now):
         gps = latest_online_state(conn, pid, now)
         subject["gps_last_received_at_utc"] = gps["last_received_at_utc"]
         subject["gps_status"] = gps["status"]
+        subject["total_days"] = plan.total_days
+        subject["collection_days"] = []
         if not start or not end or start > today:
             continue
         forms = {(r[0], r[1]): r[2] for r in conn.execute(
@@ -124,14 +126,33 @@ def overview(conn, subjects, now):
                     "qc" if now.hour >= settings.qc_day_close_hour else "")
         for day, count in pending.items():
             add("light", day, f"光谱待确认 · {count} 份", "先查原上传状态，完成确认前勿重复要求上传。", 2)
+            items[-1]["pending_uploads"] = count
+        needs_review = set()
         for day, light in best.items():
             diag = qc.light_diagnostics(light)
             if diag["light_warning"] or not is_eligible(light):
+                needs_review.add(day)
                 add("light", day, "光谱需核对", diag["light_warning"] or "核对文件质量、归属和原件。",
                     2, upload_uid=light["upload_uid"])
         # An upper bound from already closed missing forms/files. No new GPS scan,
         # and no inference about AX3 or research eligibility.
         closed_end = min(end, yesterday if now.hour >= settings.qc_day_close_hour else yesterday - timedelta(days=1))
+        # This grid describes receipts, not QC eligibility. Reuse this snapshot's
+        # forms and preferred files. Only the detailed matrix needs daily GPS.
+        for offset in range((min(today, end) - start).days + 1):
+            day = start + timedelta(days=offset)
+            key = day.isoformat()
+            light = "missing"
+            if key in needs_review:
+                light = "review"
+            elif pending[key]:
+                light = "pending"
+            elif key in best:
+                light = "ok"
+            subject["collection_days"].append({
+                "evening": (key, "evening") in forms, "morning": (key, "morning") in forms,
+                "light": light, "due": day <= closed_end, "held": not can_remind(holds, pid, key),
+            })
         closing_days = max(0, (closed_end - start).days + 1)
         complete_files = sum(
             1 for d, raw in best.items() if d <= closed_end.isoformat()
@@ -170,7 +191,7 @@ def overview(conn, subjects, now):
         if not items:
             continue
         items.sort(key=lambda x: (x["held"], x["priority"]))
-        tasks.append(dict(participant_id=pid, assigned_ra=subject["assigned_ra"], batch_id=subject["batch_id"],
+        tasks.append(dict(participant_id=pid, assigned_ra=subject["assigned_ra"],
                           study_day=plan.study_day, items=items))
     tasks.sort(key=lambda x: (x["items"][0]["held"], x["items"][0]["priority"], x["participant_id"]))
     returns = [dict(r) for r in conn.execute("""SELECT pack_id,COALESCE(NULLIF(current_participant_id,''),
@@ -235,6 +256,47 @@ def _wake_delay(wake, day, recorded):
         return None
 
 
+def _utc_instant(value):
+    if not value:
+        return None
+    try:
+        instant = datetime.fromisoformat(value)
+        return instant.astimezone(timezone.utc) if instant.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _day_packs(day, subject, assignments):
+    """Intersect half-open custody, formal exposure and local calendar windows."""
+    zone = ZoneInfo(config.settings.study_timezone)
+    midnight = datetime.combine(day, time.min, tzinfo=zone)
+    lower = midnight.astimezone(timezone.utc)
+    upper = (midnight + timedelta(days=1)).astimezone(timezone.utc)
+    started = _utc_instant(subject["formal_started_at_utc"])
+    stopped = _utc_instant(subject["exposure_ended_at_utc"])
+    lower = max(lower, started or lower)
+    upper = min(upper, stopped or upper)
+    local_date = day.isoformat()
+    final_day = subject["final_end"] or (subject["end_date"] if subject["status"] == "completed" else "")
+    review = (not started and local_date == subject["start_date"]) or (not stopped and local_date == final_day)
+    packs = []
+    for row in assignments:
+        first = _utc_instant(row["effective_from_utc"])
+        last = _utc_instant(row["effective_to_utc"])
+        # Date-only history cannot distinguish a midnight handover from one later that day.
+        if not first and row["effective_from_date"] > local_date:
+            continue
+        if not last and row["effective_to_date"] and row["effective_to_date"] < local_date:
+            continue
+        active_from = max(lower, first or lower)
+        if active_from >= min(upper, last or upper):
+            continue
+        packs.append((active_from, row["pack_id"]))
+        if not first or (not last and (row["effective_to_date"] or row["effective_to_utc"])):
+            review = True
+    return [pack_id for _, pack_id in sorted(packs)], review
+
+
 def _days(conn, subject, rows, now):
     pid = subject["participant_id"]
     start, end = study_bounds(subject)
@@ -244,13 +306,14 @@ def _days(conn, subject, rows, now):
         "SELECT * FROM questionnaire_responses WHERE participant_id=?", (pid,))}
     diaries = {r[0]: r[1] for r in conn.execute(
         "SELECT date_local,mode FROM activity_diaries WHERE participant_id=?", (pid,))}
-    packs = [dict(r) for r in conn.execute("""SELECT pack_id,effective_from_date AS first,
-        effective_to_date AS last FROM device_assignments WHERE participant_id=? ORDER BY effective_from_utc""", (pid,))]
+    assignments = conn.execute("""SELECT pack_id,effective_from_date,effective_to_date,
+        effective_from_utc,effective_to_utc FROM device_assignments WHERE participant_id=? ORDER BY id""", (pid,)).fetchall()
     answer = []
     for row in rows:
         day = row["date_local"]
         d = date.fromisoformat(day)
         next_day = (d + timedelta(days=1)).isoformat()
+        packs, pack_time_review = _day_packs(d, subject, assignments)
         morning = forms.get((day, "morning"))
         evening = forms.get((day, "evening"))
         wear = _answers(evening)
@@ -271,7 +334,7 @@ def _days(conn, subject, rows, now):
             wear=_wear_items(wear.get("wear_events"), ("light_off","phone_away","ax3_off","other","uncertain","none")),
             periods=_wear_items(wear.get("wear_periods"), ("morning","afternoon","evening","unknown")),
             wake_time=wake, wake_to_first_minutes=_wake_delay(wake, day, row.get("light_record_start")),
-            diary=diaries.get(day, ""), packs=[p["pack_id"] for p in packs if p["first"] <= day and (not p["last"] or p["last"] >= day)],
+            diary=diaries.get(day, ""), packs=packs, pack_time_review=pack_time_review,
         )
         answer.append(record)
     return answer

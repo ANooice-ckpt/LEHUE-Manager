@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 EXPECTED_SAMPLES = 7200
 VALID_THRESHOLD_PCT = 90.0
-PARSER_VERSION = "light-v6"
+PARSER_VERSION = "light-v7"
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".txt"}
 CONTENT_DATE_WARNING = "文件已收到，但记录时间似乎与本实验日不符，请确认是否选错文件并重新上传"
 TIME_LABELS = ("modify time", "modified time", "record time", "recorded time", "date time", "datetime", "timestamp", "time")
@@ -40,8 +40,8 @@ def _is_saturated(value) -> bool:
 _NS = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
-def _excel_date_styles(zf: zipfile.ZipFile) -> tuple[datetime, set[str]]:
-    """Only convert serials when the workbook explicitly declares a date style."""
+def _excel_date_styles(zf: zipfile.ZipFile) -> tuple[datetime, dict[str, bool]]:
+    """Map the workbook's date styles to whether they explicitly include a clock."""
     epoch = datetime(1899, 12, 30)
     if "xl/workbook.xml" in zf.namelist():
         workbook = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -49,14 +49,14 @@ def _excel_date_styles(zf: zipfile.ZipFile) -> tuple[datetime, set[str]]:
         if props is not None and props.get("date1904", "").lower() in {"1", "true"}:
             epoch = datetime(1904, 1, 1)
     if "xl/styles.xml" not in zf.namelist():
-        return epoch, set()
+        return epoch, {}
     styles = ET.fromstring(zf.read("xl/styles.xml"))
-    formats = {"14", "15", "16", "17", "22"}
+    formats = {"14": False, "15": False, "16": False, "17": False, "22": True}
     for fmt in styles.findall("a:numFmts/a:numFmt", _NS):
         code = re.sub(r'"[^"]*"|\[[^]]*\]', "", fmt.get("formatCode", "")).lower()
         if "y" in code and "d" in code:
-            formats.add(fmt.get("numFmtId"))
-    indices = {str(i) for i, style in enumerate(styles.findall("a:cellXfs/a:xf", _NS))
+            formats[fmt.get("numFmtId")] = "h" in code or "s" in code
+    indices = {str(i): formats[style.get("numFmtId")] for i, style in enumerate(styles.findall("a:cellXfs/a:xf", _NS))
                if style.get("numFmtId") in formats}
     return epoch, indices
 
@@ -109,12 +109,47 @@ def _rows_from_xlsx(path: Path):
                         elif cell.get("t", "n") == "n" and cell.get("s", "0") in date_styles:
                             serial = _to_float(value)
                             if serial is not None and 1 <= serial < 100000:
-                                value = (epoch + timedelta(milliseconds=round(serial * 86400000))).isoformat()
+                                stamp = epoch + timedelta(milliseconds=round(serial * 86400000))
+                                # A fractional serial carries a clock even if the displayed style hides it.
+                                has_time = date_styles[cell.get("s", "0")] or not serial.is_integer()
+                                value = stamp.isoformat() if has_time else stamp.date().isoformat()
                     elif inline is not None:
                         value = "".join((node.text or "") for node in inline.findall(".//a:t", ns))
                     values[index] = str(value).strip()
                 if values:
                     yield [values.get(index, "") for index in range(max(values) + 1)]
+
+
+def _text_reader(handle):
+    # Wide exports can end a fixed-size sample midway through a row. Prefer
+    # the device's own field names over guesses based on uniform row widths.
+    block = None
+    for _ in range(80):
+        line = handle.readline(128 * 1024)
+        if not line or (len(line) == 128 * 1024 and not line.endswith(("\n", "\r"))):
+            break
+        if "photopic" not in line.lower() and "melanopic" not in line.lower():
+            continue
+        for delimiter in ",\t;|":
+            if delimiter not in line:
+                continue
+            for quote in ('"', "'"):
+                options = dict(delimiter=delimiter, quotechar=quote, skipinitialspace=True)
+                labels = [_label(value) for value in next(csv.reader([line], **options))]
+                if "photopic lux" in labels and "melanopic" in labels:
+                    handle.seek(0)
+                    return csv.reader(handle, **options)
+                if len(labels) > 1 and labels[0] in ("photopic lux", "melanopic") and block is None:
+                    block = options
+    handle.seek(0)
+    if block:
+        return csv.reader(handle, **block)
+    try:
+        dialect = csv.Sniffer().sniff(handle.read(4096), delimiters=",\t;|")
+    except csv.Error:
+        dialect = csv.excel
+    handle.seek(0)
+    return csv.reader(handle, dialect)
 
 
 def _read_records(path: Path, suffix: str) -> list[dict]:
@@ -124,13 +159,7 @@ def _read_records(path: Path, suffix: str) -> list[dict]:
     for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16", "big5"):
         try:
             with path.open("r", encoding=encoding, newline="") as handle:
-                sample = handle.read(4096)
-                handle.seek(0)
-                try:
-                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
-                except csv.Error:
-                    dialect = csv.excel
-                return _extract_records(csv.reader(handle, dialect))
+                return _extract_records(_text_reader(handle))
         except (UnicodeError, csv.Error) as exc:
             last_error = exc
     raise ValueError(f"CSV/TXT 编码或格式无法读取：{last_error}")
@@ -269,7 +298,9 @@ def _record_date(value: str) -> date | None:
 
 def _record_datetime(value: str) -> datetime | None:
     text = str(value or "").strip()
-    if not text:
+    # fromisoformat silently supplies midnight for a bare date. Keep that
+    # calendar evidence for _record_date, but never invent a sampling time.
+    if not re.search(r"[ Tt_]\d{1,2}(?::\d{1,2}|\d{2})", text):
         return None
     normalized = text.replace("/", "-")
     for candidate in (normalized, normalized.replace(".", "-", 2)):

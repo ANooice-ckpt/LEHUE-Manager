@@ -110,7 +110,9 @@ async function openQcHours(uploadUid, pid, day) {
     }).join('');
     box.innerHTML = `<p>间隔中位数 ${seconds(data.light_interval_seconds)} · 记录内最长无有效光谱时段 ${seconds(data.light_gap_seconds)}</p>
       ${data.light_warning ? '<p class="badge warn">'+esc(data.light_warning)+'</p>' : ''}
-      <p class="muted">${esc(data.study_timezone)} · 每小时 360 个 10 秒格。小时缺口包含录制前后，记录内缺口只计首末观测之间。覆盖不代表佩戴。</p>
+      <details class="field-notes"><summary>统计口径 · ${esc(data.study_timezone)}</summary>
+        <p>每小时 360 个 10 秒格。小时缺口包含录制前后，记录内缺口只计首末观测之间。覆盖不代表佩戴。</p>
+      </details>
       <div class="table-wrap"><table><thead><tr><th>整点</th><th>有记录</th><th>有效光谱格</th>
       <th>饱和格</th><th>小时最长缺口</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   } catch (error) {
@@ -142,7 +144,7 @@ function qcRow(row) {
   const details = row.light_upload_uid ?
     `<button class="btn small" data-hours-uid="${esc(row.light_upload_uid)}" ${attrs}>逐小时</button>` : '';
   return `<tr class="qc-data-row">
-    <td>${esc(row.date_local)}</td><td><strong>${esc(row.participant_id)}</strong></td>
+    <td><button class="text-btn" data-qc-day ${attrs} title="查看当日采集详情">${esc(row.participant_id)}</button></td>
     <td>${esc(row.study_day)}</td><td>${badge(row.status)}</td><td>${form(row.evening,false)}</td>
     <td>${lighting}${row.light_valid_pct == null ? '' : ' ' + row.light_valid_pct + '%'}${interval} ${details}
       ${row.light_records_total == null ? '' : '<div class="muted">'+esc(range)+duration+' · '+row.light_records_total+' 条</div>'}
@@ -158,6 +160,7 @@ $('qcRows').addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
   const {pid, date, hoursUid, qcContact} = button.dataset;
+  if (button.hasAttribute('data-qc-day')) return openTimeline(pid,date);
   if (hoursUid) return openQcHours(hoursUid,pid,date);
   if (qcContact) return previewQcContact(qcContact,date);
 });
@@ -167,7 +170,7 @@ const qcPageSize = 60;
 function setupQcFilters() {
   if ($('qcTools')) return;
   $('qcMetrics').insertAdjacentHTML('afterend', `<div class="row" id="qcTools">
-    <input type="search" id="qcFind" placeholder="被试 ID、批次或负责 RA" aria-label="查找核查记录">
+    <input type="search" id="qcFind" placeholder="被试 ID 或负责人" aria-label="查找核查记录">
     <input type="date" id="qcDay" aria-label="按暴露日筛选">
     <select id="qcFilter" aria-label="按状态筛选"><option value="">全部状态</option>
     <option value="missing">采集异常</option><option value="pending">待核查</option>
@@ -193,7 +196,7 @@ function setupQcFilters() {
 function drawQcRows() {
   const query = $('qcFind').value.trim().toLowerCase(), status = $('qcFilter').value, day = $('qcDay').value;
   const selected = qcSnapshotRows.filter(row =>
-    (!query || [row.participant_id,row.batch_id,row.assigned_ra].join(' ').toLowerCase().includes(query)) &&
+    (!query || [row.participant_id,row.assigned_ra].join(' ').toLowerCase().includes(query)) &&
     (!day || day === row.date_local) &&
     (!status || row.status === status || (status === 'held' && row.contact_held) ||
       (status === 'review' && row.light_warning) || (status === 'contact' && row.contact_types?.length)));
@@ -201,6 +204,8 @@ function drawQcRows() {
   qcPage = Math.min(Math.max(0,qcPage),pages-1);
   $('qcPrev').disabled = qcPage === 0;
   $('qcNext').disabled = qcPage === pages-1;
+  $('qcPrev').hidden = $('qcNext').hidden = pages<=1;
+  $('qcReset').hidden = !(query||status||day);
   $('qcResultCount').textContent = '筛选 ' + selected.length + ' / ' + qcSnapshotRows.length +
     ' 个暴露日 · 第 ' + (qcPage+1) + ' / ' + pages + ' 页';
   const groups = new Map();
@@ -210,9 +215,9 @@ function drawQcRows() {
   }
   $('qcRows').innerHTML = Array.from(groups.keys()).map(day => {
     const rows = groups.get(day);
-    return `<tr class="qc-date-group"><td colspan="9"><strong>${esc(day)}</strong>
+    return `<tr class="qc-date-group"><td colspan="8"><strong>${esc(day)}</strong>
         <span>本页 ${rows.length} 位被试</span></td></tr>` + rows.map(qcRow).join('');
-  }).join('') || '<tr><td colspan="9" class="muted">暂无符合条件的暴露日</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="muted">暂无符合条件的暴露日</td></tr>';
 }
 
 async function renderDailyQc(run = false) {
@@ -226,7 +231,7 @@ async function renderDailyQc(run = false) {
     $('qcMetrics').textContent = '核查数据刷新失败，请重试。';
     qcSnapshotRows = [];
     if ($('qcTools')) drawQcRows();
-    $('lightingRows').replaceChildren();
+
     throw error;
   }
   if (request !== qcRequest) return;
@@ -239,14 +244,44 @@ async function renderDailyQc(run = false) {
     a.participant_id.localeCompare(b.participant_id));
   setupQcFilters();
   drawQcRows();
-  $('lightingRows').replaceChildren();
-  const light = await api('/api/v1/web/lighting');
-  if (request !== qcRequest) return;
+}
+
+let uploadRequest=0;
+async function renderUploads(){
+  const request=++uploadRequest;
+  $('uploadLimit').hidden=true;
+  const params=new URLSearchParams();
+  const pid=$('uploadPid').value.trim(), date=$('uploadDate').value;
+  if(pid)params.set('participant_id',pid);
+  if(date)params.set('date_local',date);
+  const status=msg=>$('lightingRows').innerHTML='<tr><td colspan="8" class="muted">'+msg+'</td></tr>';
+  status('正在读取原件…');
+  let light;
+  try {
+    light=await api('/api/v1/web/lighting'+(params.toString()?'?'+params:''));
+  }catch(error){
+    if(request!==uploadRequest)return;
+    status('读取失败，请重新查询。');
+    throw error;
+  }
+  if(request!==uploadRequest)return;
+  $('uploadLimit').hidden=light.length<1000;
+  if(!light.length)return status('没有符合条件的光谱原件');
   $('lightingRows').innerHTML = light.map(row => `<tr><td>${esc(row.date_local)}</td>
     <td><strong>${esc(row.participant_id)}</strong></td><td>${esc(row.original_filename)}</td>
     <td>${uploadLabel(row)}</td><td>${row.records_valid}/${row.records_total}</td><td>${row.valid_pct}%</td>
     <td>${fmtTime(row.uploaded_at_utc)}</td><td>${esc(row.parse_error || '—')} ${uploadActions(row)}</td></tr>`).join('');
 }
+
+$('uploadFind').addEventListener('submit',event=>{
+  event.preventDefault();
+  renderUploads().catch(e=>toast(e.message,'error'));
+});
+$('uploadFind').addEventListener('reset',event=>{
+  event.preventDefault();
+  $('uploadPid').value=$('uploadDate').value='';
+  renderUploads().catch(e=>toast(e.message,'error'));
+});
 
 function uploadLabel(row) {
   const label = {pending:'等待上传',uploaded:'待核查',abandoned:'已停止跟进'}[row.upload_status];
@@ -272,7 +307,7 @@ $('lightingRows').addEventListener('click', async event => {
     const url = `/api/v1/web/lighting/${encodeURIComponent(checkUpload || abandon)}/${abandon ? 'abandon' : 'qc'}`;
     await api(url, {method:'POST',body:JSON.stringify({reason})});
     toast(abandon ? '已保留停止跟进的原因' : '光谱核查完成');
-    await renderDailyQc();
+    await renderUploads();
   } finally {
     button.disabled = false;
   }

@@ -5,6 +5,42 @@ from fastapi.testclient import TestClient
 from test_web_admin import _reload_stack
 
 
+def test_decline_blocks_stale_assignment_until_explicit_reconfirmation(monkeypatch, tmp_path):
+    _, db, identities, _, svc, _ = _reload_stack(monkeypatch, str(tmp_path))
+    from app.modules.admin.recruitment import summary
+    uid = svc.add_candidate({"name": "Synthetic", "age_group": "24", "phone": "mock-phone"}, "alice")
+    original = svc.list_candidates()[0]
+    old_form = {"participant_id": "001", "expected_updated_at_utc": original["updated_at_utc"],
+                "contact_revision": original["contact_revision"]}
+    svc.add_candidate_contact(uid, {"outcome": "declined", "contact_revision": 0}, "bob")
+    declined = svc.list_candidates()[0]
+    assert declined["reference_only"] and declined["can_reconfirm"]
+    assert not declined["phone"] and not declined["name"]
+    assert summary()["totals"]["reference"] == 1
+    for form in (old_form, {"participant_id": "001"}, dict(old_form, contact_revision=declined["contact_revision"])):
+        with pytest.raises(ValueError, match="已拒绝"):
+            svc.promote_candidate(uid, form, "alice")
+    with db.db() as conn, identities.identity_db() as intake:
+        assert not conn.execute("SELECT 1 FROM study_subjects").fetchone()
+        assert not intake.execute("SELECT linked_participant_id FROM candidates").fetchone()[0]
+
+    revision = declined["contact_revision"]
+    with pytest.raises(ValueError, match="已拒绝"):
+        svc.add_candidate_contact(uid, {"outcome": "scheduled", "contact_revision": revision}, "alice")
+    with pytest.raises(ValueError, match="新的联系记录"):
+        svc.add_candidate_contact(uid, {"outcome": "reconfirmed", "contact_revision": 0}, "alice")
+    svc.add_candidate_contact(uid, {"outcome": "reconfirmed", "contact_revision": revision}, "bob")
+    current = svc.list_candidates()[0]
+    assert current["phone"] == "mock-phone" and not current["reference_only"]
+    assert not current["can_reconfirm"]
+    with pytest.raises(ValueError, match="新的联系记录"):
+        svc.promote_candidate(uid, old_form, "alice")
+    assert svc.promote_candidate(uid, dict(old_form, contact_revision=current["contact_revision"]), "alice") == "001"
+    with identities.identity_db() as conn:
+        events = conn.execute("SELECT outcome,operator_username FROM contact_logs ORDER BY id")
+        assert [tuple(r) for r in events] == [("declined", "bob"), ("reconfirmed", "bob")]
+
+
 def test_minors_reference_only_and_exceptions_keep_reviewable_answers(monkeypatch, tmp_path):
     _, _, identities, _, svc, _ = _reload_stack(monkeypatch, str(tmp_path))
     from app.modules.questionnaire import s0_import as s0
@@ -27,6 +63,8 @@ def test_minors_reference_only_and_exceptions_keep_reviewable_answers(monkeypatc
         svc.promote_candidate(rows["1"]["candidate_uid"], {"participant_id":"001"}, "pi")
     with pytest.raises(ValueError, match="勿联系"):
         svc.add_candidate_contact(rows["1"]["candidate_uid"], {"outcome":"declined"}, "ra")
+    with pytest.raises(ValueError, match="勿联系"):
+        svc.add_candidate_contact(rows["1"]["candidate_uid"], {"outcome":"reconfirmed"}, "ra")
     assert not rows["2"]["reference_only"] and len(rows["2"]["review_items"]) == 3
     assert not rows["3"]["review_items"]
     uid = rows["3"]["candidate_uid"]
@@ -56,8 +94,11 @@ def test_summary_uses_distinct_candidate_links_and_operational_evidence(monkeypa
     assert s0.import_s0("test.csv", text.encode(), "pi", "pilot")["imported"] == 6
     assert s0.import_s0("test.csv", text.encode(), "pi", "pilot")["duplicate"]
     rows = {x["source_seq"]: x for x in svc.list_candidates()}
+    assert rows["2"]["imported"]
+    svc.update_candidate(rows["2"]["candidate_uid"], {"source": "现场招募"}, "pi")
+    assert next(x for x in svc.list_candidates() if x["source_seq"] == "2")["source"] == rows["2"]["source"]
     for seq in ("2", "3", "4"):
-        svc.promote_candidate(rows[seq]["candidate_uid"], {"participant_id":seq.zfill(3), "batch_id":"B"}, "pi")
+        svc.promote_candidate(rows[seq]["candidate_uid"], {"participant_id":seq.zfill(3)}, "pi")
     with db.db() as conn:
         conn.execute("""UPDATE study_subjects SET status='running',start_date='2026-09-01',
                         phone_checked_at_utc='2026-08-31T03:00:00Z'""")
@@ -75,13 +116,50 @@ def test_summary_uses_distinct_candidate_links_and_operational_evidence(monkeypa
     assert sample["student"] == sample["identity_unknown"] == 1
     assert "1380000" not in repr(info) and "mock name" not in repr(info)
     assert summary()["totals"]["candidates"] == 6
-    assert summary(batch="B")["totals"]["candidates"] == 3
-    assert not summary(source="手工 / 现场招募", batch="B")["reports"]
+    assert "batches" not in info
+    assert not summary(source="手工 / 现场招募")["reports"]
     assert [r["id"] for r in info["reports"]] == ["002","003"]
     # A candidate removed from a new cumulative snapshot retains their linked history.
     s0.import_s0("later.csv", "\n".join(text.splitlines()[:2]).encode(), "pi", "pilot")
     assert summary()["totals"]["snapshot"] == 1
     assert summary()["totals"]["started"] == 3
+
+
+def test_only_final_s2_provides_report_default_and_manual_decisions_win(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    _, db, _, _, _, _ = _reload_stack(monkeypatch, str(tmp_path))
+    from app.modules.admin.recruitment import summary, update_report
+    operator = SimpleNamespace(username="ra")
+    with db.db() as conn:
+        for pid, day, answers in (
+            ("001", "14", '{"report_preference":"yes","final_feedback":"private text"}'),
+            ("002", "14", '{"report_preference":"no"}'),
+            ("003", "13", '{"report_preference":"yes"}'),
+            ("004", "14", 'broken'),
+            ("005", "14", '{"report_preference":"other"}'),
+        ):
+            conn.execute("""INSERT INTO study_subjects(participant_id,status,final_end,created_at_utc,updated_at_utc)
+                            VALUES(?,'completed','2026-09-14','now','now')""", (pid,))
+            conn.execute("""INSERT INTO questionnaire_responses(participant_id,date_local,form_key,answers_json,submitted_at_utc)
+                            VALUES(?,?,'s2',?,'now')""", (pid, "2026-09-" + day, answers))
+    info = summary()
+    assert "private text" not in repr(info)
+    assert info["totals"]["requested"] == 1
+    assert [(x["status"], x["from_s2"]) for x in info["reports"]] == [
+        ("requested", True), ("declined", True), ("unknown", False), ("unknown", False), ("unknown", False)
+    ]
+    with db.db() as conn:
+        assert not conn.execute("SELECT * FROM participant_report_status").fetchall()
+    with pytest.raises(HTTPException) as stale:
+        update_report("002", {"status": "delivered", "expected_status": "unknown", "revision": 0}, operator)
+    assert stale.value.status_code == 409
+    update_report("001", {"status": "delivered", "expected_status": "requested", "revision": 0}, operator)
+    update_report("002", {"status": "unknown", "expected_status": "declined", "revision": 0}, operator)
+    info = summary()
+    assert info["totals"]["delivered"] == 1
+    assert [x["status"] for x in info["reports"][:2]] == ["delivered", "unknown"]
+    assert not any(x["from_s2"] for x in info["reports"])
 
 
 def test_report_progress_permissions_races_and_migration(monkeypatch, tmp_path):

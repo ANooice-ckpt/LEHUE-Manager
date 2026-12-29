@@ -1,6 +1,6 @@
 let csrf = '', me = null, activeTab = 'overview', selectedCandidate = '', selectedCredentialSubject = '', selectedTrackSubject = '', onboardingData = null;
 
-let candidateCache = [], subjectCache = [], selectedEditCandidate = '', selectedEditSubject = '';
+let candidateCache = [], subjectCache = [], selectedEditCandidate = '';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -20,44 +20,79 @@ async function api(url, opts={}) {
   }
   return data;
 }
-function badge(v){const map={ready:['Ready','ok'],outbound:['配送中','info'],in_use:['使用中','warn'],returning:['待回收','warn'],returned:['已回收','info'],running:['运行中','ok'],scheduled:['已预约','info'],completed:['完成',''],withdrawn:['已退出','warn'],cancelled:['取消',''],canceled:['取消',''],available:['可用','ok'],repair:['维修','warn'],disabled:['停用','danger'],open:['待处理','danger'],connected:['已接入','ok'],manual:['人工链路','warn'],offline:['离线导入',''],pi:['PI','info'],ra:['RA',''],active:['启用','ok'],inactive:['禁用','danger'],ok:['完整','ok'],missing:['缺失','danger'],pending:['待完成','warn'],valid:['有效','ok'],needs_review:['待核对','warn'],insufficient:['样本不足','warn'],gps_insufficient:['覆盖不足','warn'],unreadable:['无法解析','danger']};const x=map[v]||[v||'—',''];return `<span class="badge ${x[1]}">${esc(x[0])}</span>`}
+function badge(v){const map={ready:['Ready','ok'],outbound:['配送中','info'],in_use:['使用中','warn'],returning:['待回收','warn'],returned:['已回收','info'],running:['运行中','ok'],scheduled:['已预约','info'],completed:['完成',''],withdrawn:['已退出','warn'],cancelled:['取消',''],canceled:['取消',''],available:['可用','ok'],repair:['暂不可用','warn'],disabled:['暂不可用','warn'],open:['待处理','danger'],connected:['已接入','ok'],manual:['人工链路','warn'],offline:['离线导入',''],pi:['PI','info'],ra:['RA',''],active:['启用','ok'],inactive:['禁用','danger'],ok:['完整','ok'],missing:['缺失','danger'],pending:['待完成','warn'],valid:['有效','ok'],needs_review:['待核对','warn'],insufficient:['样本不足','warn'],gps_insufficient:['覆盖不足','warn'],unreadable:['无法解析','danger']};const x=map[v]||[v||'—',''];return `<span class="badge ${x[1]}">${esc(x[0])}</span>`}
 function fmtTime(s){if(!s)return '—';try{return new Date(s).toLocaleString('zh-CN',{hour12:false})}catch{return s}}
 function addLocalDays(value,days){const [y,m,d]=value.split('-').map(Number),next=new Date(Date.UTC(y,m-1,d+days));return next.toISOString().slice(0,10)}
+function planDays(start, end) {
+  const days = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
+  return Number.isInteger(days) && days > 0 ? days : 14;
+}
+
+// Moving an appointment keeps its inclusive length, even after a manual adjustment.
+function setReservationDates(prefix, start, end) {
+  const first = $(prefix + 'Start'), last = $(prefix + 'End');
+  let duration = planDays(start, end);
+  first.value = start || '';
+  last.value = end || (start ? addLocalDays(start, duration - 1) : '');
+  first.onchange = () => {
+    if (!first.disabled) last.value = first.value ? addLocalDays(first.value, duration - 1) : '';
+  };
+  last.onchange = () => { duration = planDays(first.value, last.value); };
+}
+
 function gpsBadge(v){const map={live:['在线','ok'],backfilling:['补传中','info'],stale:['延迟','warn'],offline:['离线','danger'],never:['无数据',''],unknown:['未知','warn']};const x=map[v]||map.unknown;return `<span class="badge ${x[1]}">${x[0]}</span>`}
 
 function showAuth(which){$('setupView').classList.toggle('hidden',which!=='setup');$('loginView').classList.toggle('hidden',which!=='login');$('appView').classList.add('hidden')}
-function showTab(name){if(name==='system'&&me?.role!=='pi')return;activeTab=name;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x.dataset.tab===name));document.querySelectorAll('.tabpage').forEach(x=>x.classList.add('hidden'));$('tab-'+name).classList.remove('hidden');loadTab(name)}
+function showTab(name){
+  if(!me || (name==='system' && me.role!=='pi') || !$('tab-'+name))return;
+  const review=['qc','incidents','uploads'].includes(name);
+  activeTab=name;
+  document.querySelectorAll('#tabs .tab').forEach(el=>{
+    const selected=el.dataset.tab===(review?'qc':name);
+    el.classList.toggle('active',selected);
+    if(selected)el.setAttribute('aria-current','page');
+    else el.removeAttribute('aria-current');
+  });
+  $('reviewNav').classList.toggle('hidden',!review);
+  document.querySelectorAll('[data-review]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.review===name)));
+  document.querySelectorAll('.tabpage').forEach(el=>el.classList.toggle('hidden',el.id!=='tab-'+name));
+  const label=document.querySelector(review?'[data-review="'+name+'"]':'#tabs [data-tab="'+name+'"]');
+  document.title=(label?.textContent.trim()||'主试端')+' · LEHUE';
+  window.scrollTo?.(0,0);
+  return loadTab(name);
+}
 async function initialize(){try{const x=await api('/api/v1/web/me');csrf=x.csrf_token;me=x;return enterApp()}catch{}try{const s=await api('/api/v1/web/setup-status');if(!s.initialized){showAuth('setup');if(s.setup_cli_required)$('setupError').textContent='服务器尚未初始化，请在 ECS 上运行 scripts/server_setup.sh。'}else showAuth('login')}catch(e){showAuth('login');$('loginError').textContent=e.message}}
 async function firstSetup(){const p=$('setupPassword').value,p2=$('setupPassword2').value;$('setupError').textContent='';if(p!==p2){$('setupError').textContent='两次密码不一致';return}try{const data=await api('/api/v1/web/setup',{method:'POST',body:JSON.stringify({display_name:$('setupDisplay').value,username:$('setupUser').value,password:p})});csrf=data.csrf_token;me=data.user;enterApp()}catch(e){$('setupError').textContent=e.message}}
 async function login(){try{const data=await api('/api/v1/web/login',{method:'POST',body:JSON.stringify({username:$('loginUser').value,password:$('loginPassword').value})});csrf=data.csrf_token;me=data.user;enterApp()}catch(e){$('loginError').textContent=e.message}}
-async function enterApp(){if(!me?.date_local){try{const x=await api('/api/v1/web/me');csrf=x.csrf_token;me=x}catch{return initialize()}}$('setupView').classList.add('hidden');$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('who').textContent=`${me.display_name||me.username} · ${me.role.toUpperCase()}`;$('systemTab').classList.toggle('hidden',me.role!=='pi');if(!$('iDate').value)$('iDate').value=me.date_local;if(activeTab==='system'&&me.role!=='pi')activeTab='overview';await loadTab(activeTab)}
+async function enterApp(){if(!me?.date_local){try{const x=await api('/api/v1/web/me');csrf=x.csrf_token;me=x}catch{return initialize()}}$('setupView').classList.add('hidden');$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('demoFlag').hidden=!me.local_demo;$('who').textContent=`${me.display_name||me.username} · ${me.role.toUpperCase()}`;$('systemTab').classList.toggle('hidden',me.role!=='pi');if(activeTab==='system'&&me.role!=='pi')activeTab='overview';await showTab(activeTab)}
 async function logout(){try{await api('/api/v1/web/logout',{method:'POST',body:'{}'})}catch{}location.reload()}
-async function loadTab(name){try{if(name==='overview')await renderDashboard();if(name==='subjects')await renderSubjects();if(name==='candidates')await renderCandidates();if(name==='qc')await renderDailyQc();if(name==='devices')await renderDevices();if(name==='incidents')await renderIncidents();if(name==='system')await renderUsers()}catch(e){toast(e.message)}}
+async function loadTab(name) {
+  const render={overview:renderDashboard,subjects:renderSubjects,candidates:renderCandidates,qc:renderDailyQc,
+                devices:renderDevices,incidents:renderIncidents,uploads:renderUploads,system:renderUsers};
+  try { await render[name](); } catch(e){toast(e.message,'error')}
+}
 
 async function renderDashboard(){
   const request=++deskRequest;
-  let d;
   try {
-    d=await api('/api/v1/web/dashboard');
+    const data=await api('/api/v1/web/dashboard');
+    if(request!==deskRequest)return;
+    drawDesk(data);
+    renderMaintenance(data.maintenance);
+    $('maintenancePanel').hidden=!data.maintenance;
+    const warn=$('maintenanceStatus').querySelector('.badge.warn');
+    $('maintenanceTitle').textContent=warn?'采集服务 · 有项目需核对':'采集服务与后台任务';
+    $('maintenanceTitle').classList.toggle('desk-error',!!warn);
   } catch(e) {
-    if(request===deskRequest) {
-      $('deskClock').textContent='刷新失败，旧数据仅供参考，请刷新后再操作。';
-      $('deskClock').classList.add('desk-error');
-      $('deskDetail').replaceChildren();
-      $('deskList').replaceChildren();
-      desk=null;
-    }
+    if(request!==deskRequest)return;
+    desk=null;
+    $('deskLegend').hidden=true;
+    for(const id of ['deskStats','deskDetail','deskList','deskPager','deskCount','deskReturns','metrics'])$(id).replaceChildren();
+    $('maintenancePanel').hidden=true;
+    $('deskClock').textContent='刷新失败，请重新加载后再操作。';
+    $('deskClock').classList.add('desk-error');
     throw e;
   }
-  if(request!==deskRequest)return;
-  drawDesk(d.workbench,d.running||[]);
-  renderMaintenance(d.maintenance);
-  const labels=[['参考调查及候选','candidates'],['已预约','scheduled'],['运行中','running'],['未归档异常','open_incidents'],['可用设备包','available_packs'],['已有GPS被试','gps_subjects'],['就绪','ready']];
-  // The legacy API includes Ready in scheduled. The two filter buttons are disjoint.
-  const metrics={...d.metrics,scheduled:Math.max(0,(d.metrics.scheduled??0)-(d.metrics.ready??0))};
-  $('metrics').innerHTML=labels.map(([l,k])=>`<button class="metric" data-metric="${k}"><span class="label">${l}</span><span class="value">${metrics[k]??0}</span></button>`).join('');
-  $('runningList').innerHTML=d.running.length?d.running.map(x=>`<div class="issue"><div class="issue-title"><button class="btn small" data-detail-id="${esc(x.participant_id)}">${esc(x.participant_id)} · 采集矩阵</button>${badge(x.status)}</div><p>${esc(x.pack_id||'未绑定设备')} · GPS ${x.gps_last_received_at_utc?`最近 ${fmtTime(x.gps_last_received_at_utc)}`:'暂无回传'} · 当前任务问卷 ${x.questionnaire_today_completed||0}/${x.questionnaire_today_expected??2}</p></div>`).join(''):'<div class="muted">暂无运行中被试</div>';
-  $('attentionList').innerHTML=d.incidents.length?d.incidents.map(x=>`<div class="issue"><div class="issue-title"><strong>${esc(x.participant_id||'—')} · ${esc(x.summary||x.incident_type)}</strong>${incidentBadge(x.status)}</div><p>${esc(x.source)} · ${esc(x.date_local)}</p></div>`).join(''):'<div class="muted">暂无未归档异常</div>';
 }
 
 function selectValue(id,value){const el=$(id);if(value&&![...el.options].some(o=>o.value===value))el.add(new Option(value,value));el.value=value||''}

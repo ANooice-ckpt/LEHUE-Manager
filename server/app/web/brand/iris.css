@@ -1,0 +1,26 @@
+/* AN Lab · Obsidian Iris P(0, 0). LEHUE L4-C, 2026-12-29.
+   Primary and supporting inks follow the AN Lab palette's j=0 column. */
+:root {
+  color-scheme: light;
+  --an-iris: #232333;
+  --brand: var(--an-iris);
+  --accent: var(--an-iris);
+  --brand-hover: #414153;
+  --brand-border: #BCBDD2;
+  --brand-soft: #efeff8;
+  --brand-tint: #E3E4FA;
+  --brand-faint: #F9F9FF;
+  --text: var(--an-iris);
+  --secondary: #515264;
+  --muted: #626275;
+  --line: #e2e2ea;
+  --soft: #eeeef3;
+  --soft2: #f7f7fa;
+  --bg: #f5f5f8;
+  --card: #fff;
+  --ok: #236348;
+  --warn: #875207;
+  --danger: #9b2c2c;
+  --info: #385985;
+  accent-color: var(--brand);
+}

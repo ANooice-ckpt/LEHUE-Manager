@@ -121,6 +121,35 @@ def test_state_bundle_rejects_local_lighting_when_target_uses_oss(monkeypatch, t
         bundles.restore_state_bundle(archive, tmp_path / "rollbacks")
 
 
+@pytest.mark.parametrize("zone", ["UTC", None])
+def test_restore_rejects_conflicting_or_unknown_study_timezone_before_replacement(monkeypatch, tmp_path, zone):
+    monkeypatch.setenv("STUDY_TIMEZONE", "Asia/Shanghai")
+    _, dbmod, _, bundles, _ = _stack(monkeypatch, tmp_path)
+    archive = bundles.create_state_bundle(tmp_path / "source.zip")
+    if zone:
+        monkeypatch.setattr(bundles, "settings", replace(bundles.settings, study_timezone=zone))
+    else:
+        legacy = tmp_path / "missing-zone.zip"
+        with zipfile.ZipFile(archive) as source, zipfile.ZipFile(legacy, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "manifest.json":
+                    manifest = json.loads(data)
+                    del manifest["study_timezone"]
+                    data = json.dumps(manifest).encode()
+                target.writestr(item, data)
+        archive = legacy
+    with dbmod.db() as conn:
+        conn.execute("INSERT INTO study_subjects(participant_id,created_at_utc,updated_at_utc) VALUES('001','now','now')")
+    with pytest.raises(ValueError, match="study timezone"):
+        bundles.inspect_state_bundle(archive)
+    with pytest.raises(ValueError, match="study timezone"):
+        bundles.restore_state_bundle(archive, tmp_path / "rollback")
+    assert not (tmp_path / "rollback").exists()
+    with dbmod.db() as conn:
+        assert conn.execute("SELECT participant_id FROM study_subjects").fetchone()[0] == "001"
+
+
 def test_state_bundle_detects_database_tampering(monkeypatch, tmp_path):
     _, _, _, bundles, _ = _stack(monkeypatch, tmp_path)
     archive = bundles.create_state_bundle(tmp_path / "good.zip")

@@ -166,7 +166,8 @@ def test_web_admin_flow(monkeypatch):
             edited_subject = client.post('/api/v1/web/subjects/001', json={'batch_id':'B2','assigned_ra':'ra01','planned_start':'2026-09-01','planned_end':'2026-09-15','notes':'late return'}, headers=h)
             assert edited_subject.status_code == 200
             subject = next(x for x in client.get('/api/v1/web/subjects').json() if x['participant_id'] == '001')
-            assert subject['batch_id'] == 'B2' and subject['start_date'] == '2026-09-01' and subject['end_date'] == '2026-09-15'
+            assert 'batch_id' not in subject and subject['assigned_ra'] == 'ra01'
+            assert subject['start_date'] == '2026-09-01' and subject['end_date'] == '2026-09-15'
             assert 'study_day' in subject
             device = next(x for x in client.get('/api/v1/web/devices').json() if x['pack_id'] == 'D01')
             assert device['issued_date'] == '2026-09-01' and device['expected_return_date'] == '2026-09-15'

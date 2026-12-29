@@ -41,7 +41,12 @@ const state={status:'running',study_title:'Test',participant_id:'SYNTHETIC',cale
       assert.equal(await page.evaluate(()=>Object.keys(localStorage).length),0);
       return posts.at(-1);
     };
+    await require('./brand_assets.js')(page);
     await page.goto('https://study.example.invalid/p/synthetic');
+    await page.waitForSelector('#home .portal-mark img');
+    assert(await page.locator('.portal-mark img').evaluate(el=>el.naturalWidth===512));
+    assert.equal(await page.locator('.console-time').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(35, 35, 51)');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await open();
     assert(await page.isDisabled('#diarySubmitBtn'));
     await page.click('#diarySkip');

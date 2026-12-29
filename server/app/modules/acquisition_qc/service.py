@@ -91,7 +91,7 @@ def daily_qc_rows(*, participant_id="", date_local="", active_only=False, conn=N
             condition += " AND participant_id=?"
             params.append(participant_id)
         subjects = [dict(row) for row in conn.execute(
-            f"""SELECT participant_id,batch_id,assigned_ra,status,start_date,end_date,final_end,
+            f"""SELECT participant_id,assigned_ra,status,start_date,end_date,final_end,
                        awaiting_final_morning,exposure_ended_at_utc
                 FROM study_subjects WHERE {condition} AND start_date<>'' ORDER BY participant_id""", params)]
         where = f"f.participant_id IN (SELECT participant_id FROM study_subjects WHERE {condition})"
@@ -186,7 +186,7 @@ def daily_qc_rows(*, participant_id="", date_local="", active_only=False, conn=N
                 kinds = [i["type"] for i in issues if allowed and i["type"] in ACTIONS
                          and (pid, day_text, i["type"]) not in archived]
                 results.append({
-                    "participant_id": subject["participant_id"], "batch_id": subject["batch_id"],
+                    "participant_id": subject["participant_id"],
                     "assigned_ra": subject["assigned_ra"], "contact_allowed": allowed,
                     "contact_types": kinds, "contact_text": contact_message(pid, day_text, kinds),
                     "contact_held": not can_remind(holds, subject["participant_id"], day_text),

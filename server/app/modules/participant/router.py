@@ -68,6 +68,7 @@ async def questionnaire_submit(portal_token: str, form_key: str, request: Reques
             client_submitted_at_utc=str(data.get("client_submitted_at_utc") or ""),
             alertness_at_utc=str(data.get("alertness_at_utc") or ""),
             recall_only=data.get("recall_only", False),
+            after_waking=data.get("after_waking", False),
         )
     except JSONDecodeError:
         raise HTTPException(status_code=400, detail="问卷提交格式无效")

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.db import db, init_db
@@ -65,6 +66,7 @@ app = FastAPI(
     redoc_url=None,
     lifespan=lifespan,
 )
+app.mount("/brand", StaticFiles(directory=WEB_ROOT / "brand"), name="brand")
 
 
 @app.get("/admin/app.js")

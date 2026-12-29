@@ -1,5 +1,5 @@
 """Isolated workbench snapshots. No account or production data is consumed."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from zoneinfo import ZoneInfo
 
@@ -39,6 +39,31 @@ def setup(monkeypatch, tmp_path):
     return dbm, users, admin, main, workbench, followups
 
 
+def test_admin_assets_include_the_whole_workspace(setup):
+    _, _, _, main, _, _ = setup
+    client = TestClient(main.app)
+    css = client.get("/admin/style.css")
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    for selector in (".heat-strip", ".subject-detail", ".device-heading", ".intake-head"):
+        assert selector in css.text
+    assert "function drawDesk(" in client.get("/admin/app.js").text
+    palette = client.get("/brand/iris.css")
+    assert palette.status_code == 200 and "--an-iris: #232333" in palette.text
+    assert palette.text.strip() in css.text
+    symbol = "/brand/LEHUE_L4-C_App.svg"
+    icon = client.get(symbol)
+    assert icon.headers["content-type"].startswith("image/svg+xml")
+    assert 'viewBox="0 0 512 512"' in icon.text and 'fill="#232333"' in icon.text
+    assert client.get("/brand/LEHUE_L4-C_App_180.png").content.startswith(b"\x89PNG")
+    assert client.get("/brand/LEHUE_L4-C_App.ico").content.startswith(b"\x00\x00\x01\x00")
+    for path in ("/admin", "/", "/p/synthetic"):
+        html = client.get(path).text
+        assert f'src="{symbol}"' in html and f'href="{symbol}"' in html
+        assert 'name="theme-color" content="#232333"' in html
+        if path != "/admin":
+            assert 'href="/brand/iris.css"' in html
+
+
 def test_overview_keeps_full_roster_but_does_not_rerun_qc(setup, monkeypatch):
     dbm, _, admin, _, desk, _ = setup
     monkeypatch.setattr(desk.qc, "daily_qc_rows", lambda **kw: pytest.fail("GPS replay in homepage"))
@@ -56,6 +81,97 @@ def test_overview_keeps_full_roster_but_does_not_rerun_qc(setup, monkeypatch):
     with dbm.db() as c:
         assert c.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]==13
         assert not c.execute("SELECT 1 FROM field_followups").fetchone()
+
+
+def test_collection_grid_uses_exposure_day_cutoff_receipts_and_contact_holds(setup, monkeypatch):
+    dbm, _, admin, _, desk, _ = setup
+    with dbm.db() as c:
+        c.execute("UPDATE study_subjects SET status='withdrawn' WHERE participant_id != '032'")
+        c.execute("""INSERT INTO questionnaire_responses(participant_id,date_local,form_key,answers_json,
+                     submitted_at_utc) VALUES('032','2026-12-20','evening','{}','now')""")
+        c.executemany("""INSERT INTO lighting_files(upload_uid,participant_id,date_local,original_filename,
+                      stored_path,file_size_bytes,sha256,uploaded_at_utc,parser_version,quality,upload_status,is_test)
+                      VALUES(?,'032',?,'unit.csv','unit',1,'unit','now','unit',?,?,?)""", [
+            ("test", "2026-12-16", "valid", "qc", 1),
+            ("discarded", "2026-12-17", "valid", "abandoned", 0),
+            ("complete", "2026-12-18", "valid", "qc", 0),
+            ("incomplete", "2026-12-19", "insufficient", "qc", 0),
+            ("uploading", "2026-12-20", "unreadable", "uploaded", 0),
+        ])
+    hold = admin.add_incident({"participant_id": "032", "date_local": "2026-12-20",
+                               "summary": "pause", "hold_contact": True}, "ra")
+    monkeypatch.setattr(desk, "clock", lambda: local(17, 59))
+    subject, = admin.dashboard()["running"]
+    days = subject["collection_days"]
+    assert subject["total_days"] == len(days) == 14
+    assert [d["light"] for d in days[-6:]] == ["missing", "missing", "ok", "review", "pending", "missing"]
+    assert [d["due"] for d in days] == [True] * 12 + [False, False]
+    assert [i for i, d in enumerate(days, 1) if d["held"]] == [13]
+    assert days[-2]["evening"] and not days[-2]["morning"]
+    monkeypatch.setattr(desk, "clock", lambda: local(18))
+    result = admin.dashboard()
+    days = result["running"][0]["collection_days"]
+    assert [d["due"] for d in days] == [True] * 13 + [False]
+    assert days[-2]["held"] and not days[-2]["morning"]
+    assert not any(item["contact"] for item in result["workbench"]["tasks"][0]["items"]
+                   if item["date_local"] == "2026-12-20")
+    admin.update_incident_status(hold, "closed", "ra")
+    assert not any(d["held"] for d in admin.dashboard()["running"][0]["collection_days"])
+    admin.add_incident({"participant_id": "032", "summary": "pause all", "hold_contact": True}, "ra")
+    assert all(d["held"] for d in admin.dashboard()["running"][0]["collection_days"])
+
+
+def test_collection_grid_includes_quiet_subjects_and_stops_at_final_exposure(setup, monkeypatch):
+    dbm, _, admin, _, desk, _ = setup
+    with dbm.db() as c:
+        c.execute("UPDATE study_subjects SET status='withdrawn' WHERE participant_id NOT IN ('030','031')")
+        c.execute("""UPDATE study_subjects SET start_date='2026-12-21', end_date='2027-01-03'
+                     WHERE participant_id='030'""")
+        c.execute("""UPDATE study_subjects SET final_end='2026-12-20', awaiting_final_morning=1
+                     WHERE participant_id='031'""")
+    monkeypatch.setattr(desk, "latest_online_state", lambda *_: {"status": "online", "last_received_at_utc": "now"})
+    result = admin.dashboard()
+    assert {row["participant_id"] for row in result["workbench"]["tasks"]} == {"031"}
+    roster = {row["participant_id"]: row for row in result["running"]}
+    assert roster.keys() == {"030", "031"}
+    assert roster["030"]["total_days"] == 14
+    assert roster["030"]["collection_days"] == [
+        {"morning": False, "evening": False, "light": "missing", "due": False, "held": False}
+    ]
+    final = roster["031"]["collection_days"]
+    assert len(final) == roster["031"]["total_days"] == 13
+    assert final[-1]["morning"] and not final[-1]["due"]
+
+
+def test_dashboard_pipeline_matches_actionable_candidate_list_and_completed_subjects(setup):
+    dbm, _, admin, *_ = setup
+    with dbm.db() as c:
+        c.execute("UPDATE study_subjects SET status='completed' WHERE participant_id IN ('001','002')")
+        c.execute("UPDATE study_subjects SET status='withdrawn' WHERE participant_id='003'")
+    with admin.identity_db() as c:
+        c.executemany("""INSERT INTO candidates(candidate_uid,age_group,willingness,in_latest_snapshot,
+                      linked_participant_id,created_at_utc,updated_at_utc) VALUES(?,?,?,?,?,'now','now')""", [
+            ("new", "", "", 1, None),
+            ("callback", "25-34", "愿意", 1, None),
+            ("booked", "25-34", "愿意", 1, None),
+            ("returned", "25-34", "愿意", 1, None),
+            ("minor", "未满18岁", "愿意", 1, None),
+            ("refused-survey", "25-34", "不愿意参加", 1, None),
+            ("declined", "25-34", "愿意", 1, None),
+            ("past", "25-34", "愿意", 0, None),
+            ("linked", "25-34", "愿意", 1, "001"),
+        ])
+        c.executemany("INSERT INTO contact_logs(candidate_uid,outcome,contacted_at_utc) VALUES(?,?,'now')", [
+            ("callback", "no_answer"), ("booked", "scheduled"),
+            ("returned", "declined"), ("returned", "reconfirmed"),
+            ("declined", "follow_up"), ("declined", "declined"),
+        ])
+    visible = {row["candidate_uid"] for row in admin.list_candidates()
+               if row["in_latest_snapshot"] and not row["linked_participant_id"] and not row["reference_only"]}
+    assert visible == {"new", "callback", "booked", "returned"}
+    metrics = admin.dashboard()["metrics"]
+    assert metrics["actionable"] == len(visible)
+    assert metrics["completed"] == 2 and metrics["running"] == 29
 
 
 def test_first_last_days_and_withdrawal(setup):
@@ -99,6 +215,36 @@ def test_handover_replay_claim_collision_and_fresh_receipt(setup, monkeypatch):
                     submitted_at_utc) VALUES('032',?,'morning','{}','now')""",(day,))
     with pytest.raises(HTTPException):state("bob")
     assert admin.dashboard()["workbench"]["counts"]["morning_received"]==32
+
+
+@pytest.mark.parametrize("status,hours", [("contacted", 4), ("waiting", 12)])
+def test_contact_log_after_receipt_requires_own_claim_and_never_reissues_text(setup, status, hours):
+    dbm, _, _, _, _, events = setup
+    day = "2026-12-20"
+
+    def state(who, change=None):
+        return events.get_state("032", day, "morning", who, change)
+
+    with pytest.raises(HTTPException, match="认领"):
+        state("alice", {"status": status, "previous_id": 0})
+    claim = state("alice", {"status": "claimed", "previous_id": 0})
+    change = {"status": status, "previous_id": claim["last"]["id"]}
+    with dbm.db() as c:
+        c.execute("""INSERT INTO questionnaire_responses(participant_id,date_local,form_key,answers_json,
+                     submitted_at_utc) VALUES('032',?,'morning','{}','now')""", (day,))
+    with pytest.raises(HTTPException, match="停止催补"):
+        state("alice")
+    with pytest.raises(HTTPException, match="停止催补"):
+        state("bob", {"status": "claimed", "previous_id": change["previous_id"]})
+    with pytest.raises(HTTPException, match="认领"):
+        state("bob", change)
+    logged = state("alice", change)
+    assert logged["last"]["status"] == status and logged["message"] == ""
+    assert logged["blocked"] and not logged["claimed"]
+    assert datetime.fromisoformat(logged["last"]["next_at_utc"]) - events._now() == timedelta(hours=hours)
+    assert state("alice", change) == logged
+    with dbm.db() as c:
+        assert c.execute("SELECT COUNT(*) FROM field_followups").fetchone()[0] == 2
 
 
 def test_matrix_missing_days_correct_wake_pairing_and_export(setup):

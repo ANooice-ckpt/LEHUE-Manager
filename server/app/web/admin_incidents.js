@@ -1,8 +1,34 @@
 // A hold is tied to an individual incident. Closing that record lifts its hold.
 let incidentGroups = [];
-function incidentBadge(status) {
-  return status === 'closed' ? '<span class="badge">已归档</span>' : '<span class="badge danger">未归档</span>';
+let incidentRequest=0;
+
+function showIncidentList(pid=''){
+  $('incidentSearch').value=pid;
+  $('incidentFilter').value='open';
+  return showTab('incidents');
 }
+
+function openIncidentForm(pid='',day='',hold=false){
+  if($('addIncidentBtn').disabled)return;
+  $('incidentError').textContent='';
+  $('iPid').value=pid;
+  $('iDate').value=day||(hold?'':me.date_local);
+  $('iSummary').value='';
+  $('iHold').checked=hold;
+  $('iSource').value='Manual';
+  updateHoldScope();
+  $('incidentDialog').showModal();
+  $(pid?'iSummary':'iPid').focus();
+}
+
+function updateHoldScope(){
+  const day=$('iDate').value;
+  const scope=$('holdScope');
+  scope.hidden=!$('iHold').checked;
+  scope.textContent=scope.hidden?'':(day?'只暂停 '+day+' 的催补。清空日期可暂停所有日期。':'将暂停全部日期的催补。')+'采集继续，归档此记录可解除暂停。';
+}
+$('iHold').addEventListener('change',updateHoldScope);
+$('iDate').addEventListener('input',updateHoldScope);
 
 function incidentRow(group, index) {
   const open = group.status === 'open';
@@ -26,9 +52,37 @@ function incidentRow(group, index) {
       ${open ? '全部归档' : '取消归档'}</button></div></div>`;
 }
 
-async function renderIncidents() {
-  incidentGroups = await api('/api/v1/web/incidents');
-  $('incidentList').innerHTML = incidentGroups.map(incidentRow).join('') || '<div class="muted">暂无异常记录</div>';
+function drawIncidents(){
+  const query=$('incidentSearch').value.trim().toLowerCase(),filter=$('incidentFilter').value;
+  const rows=[];
+  incidentGroups.forEach((g,i)=>{
+    if(filter==='held'){
+      if(!g.issues.some(x=>x.status!=='closed'&&x.hold_contact))return;
+    }else if(filter&&g.status!==filter)return;
+    if(query&&![g.participant_id,g.date_local,...g.issues.flatMap(x=>[x.source,x.summary,x.incident_type])]
+         .some(value=>value?.toLowerCase().includes(query)))return;
+    rows.push(incidentRow(g,i));
+  });
+  $('incidentCount').textContent=rows.length+' / '+incidentGroups.length+' 组';
+  $('incidentList').innerHTML=rows.join('')||'<p class="empty-line">没有符合条件的异常记录</p>';
+}
+$('incidentSearch').addEventListener('input',drawIncidents);
+$('incidentFilter').addEventListener('change',drawIncidents);
+
+async function renderIncidents(){
+  const request=++incidentRequest;
+  try{
+    const groups=await api('/api/v1/web/incidents');
+    if(request!==incidentRequest)return;
+    incidentGroups=groups;
+    drawIncidents();
+  }catch(e){
+    if(request!==incidentRequest)return;
+    incidentGroups=[];
+    $('incidentCount').textContent='';
+    $('incidentList').textContent='异常记录读取失败，请刷新重试。';
+    throw e;
+  }
 }
 
 async function addIncident() {
@@ -36,18 +90,29 @@ async function addIncident() {
     participant_id:$('iPid').value.trim(), date_local:$('iDate').value,
     source:$('iSource').value, summary:$('iSummary').value.trim(), hold_contact:$('iHold').checked,
   };
-  if (!body.summary) return toast('请填写异常描述');
-  if (body.hold_contact && !body.participant_id) return toast('请先填写被试编号','error');
+  const error=$('incidentError');
+  error.textContent='';
+  if(!body.summary){error.textContent='请填写异常描述';return}
+  if(body.hold_contact&&!body.participant_id){error.textContent='暂停催补需要填写被试编号';return}
   if (body.hold_contact && !confirm(`暂停被试 ${body.participant_id} 的${body.date_local || '全部日期'}催补？采集仍然继续。`)) return;
   $('addIncidentBtn').disabled = true;
   try {
     await api('/api/v1/web/incidents', {method:'POST',body:JSON.stringify(body)});
     $('iSummary').value = $('iDate').value = $('iPid').value = '';
     $('iHold').checked = false;
-    toast('异常已记录');
-    await renderIncidents();
+  } catch(e){
+    if($('incidentDialog').open)error.textContent=e.message;
+    else toast(e.message,'error');
+    return;
   } finally {
     $('addIncidentBtn').disabled = false;
+  }
+  toast('异常已记录');
+  if($('incidentDialog').open){
+    $('incidentDialog').close();
+    // A new hold changes both the timeline and the workbench. Don't leave a stale contact status on screen.
+    if($('timelineDialog').open)$('timelineDialog').close();
+    if(activeTab==='incidents'||activeTab==='overview'||activeTab==='qc')await loadTab(activeTab);
   }
 }
 
